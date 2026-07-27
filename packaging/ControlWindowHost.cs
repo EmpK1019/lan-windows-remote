@@ -727,7 +727,14 @@ namespace WindowsLANRemoteControlHost
                     activeMenu = null;
                     activeMenuAnchor = null;
                 }
-                menu.Dispose();
+                try
+                {
+                    BeginInvoke(new Action(delegate
+                    {
+                        if (!menu.IsDisposed) menu.Dispose();
+                    }));
+                }
+                catch (InvalidOperationException) {}
             };
             menu.Show(anchor, new Point(0, anchor.Height + 4));
             PositionActiveMenu();
@@ -2106,7 +2113,7 @@ namespace WindowsLANRemoteControlHost
                 return new Dictionary<string, object>
                 {
                     { "state", "unavailable" },
-                    { "transport", "mjpeg_v1" },
+                    { "transport", "native_h264_v1" },
                     { "error", nativeVideoUnavailableReason }
                 };
             }
@@ -2117,7 +2124,7 @@ namespace WindowsLANRemoteControlHost
                 return new Dictionary<string, object>
                 {
                     { "state", "failed" },
-                    { "transport", "mjpeg_v1" },
+                    { "transport", "native_h264_v1" },
                     { "error", "native video status unavailable" }
                 };
             }
@@ -2130,7 +2137,7 @@ namespace WindowsLANRemoteControlHost
                 return new Dictionary<string, object>
                 {
                     { "state", "failed" },
-                    { "transport", "mjpeg_v1" },
+                    { "transport", "native_h264_v1" },
                     { "error", "native video status is malformed" }
                 };
             }

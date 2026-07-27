@@ -60,7 +60,7 @@ if platform.system() == "Windows":
 
 
 APP_NAME = "Windows LAN Remote"
-APP_VERSION = "1.2.3"
+APP_VERSION = "1.2.4"
 GITHUB_REPOSITORY = "EmpK1019/lan-windows-remote"
 GITHUB_LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPOSITORY}/releases/latest"
 DEFAULT_PORT = 8765
@@ -2658,8 +2658,11 @@ def secure_desktop_active() -> bool:
 
 
 def native_video_requires_compatibility() -> bool:
-    """DXGI capture cannot be trusted anywhere in a locked-session transition."""
-    return current_session_locked() or secure_desktop_active()
+    """Use MJPEG only for a confirmed lock screen or confirmed secure desktop."""
+    desktop_name = input_desktop_name()
+    return current_session_locked() or (
+        desktop_name is not None and desktop_name.casefold() != "default"
+    )
 
 
 def foreground_process_name() -> str | None:
@@ -4506,7 +4509,10 @@ class RemoteHandler(BaseHTTPRequestHandler):
                 except (RuntimeError, ValueError, UnicodeDecodeError):
                     pass
             ui_state = session_ui_state(session_locked, desktop_name, foreground_process)
-            secure_active = desktop_name is None or desktop_name.casefold() != "default"
+            # A transient OpenInputDesktop failure is unknown, not proof that the
+            # session entered the secure desktop. Treating unknown as secure made
+            # healthy H.264 sessions immediately fall back to MJPEG.
+            secure_active = desktop_name is not None and desktop_name.casefold() != "default"
             json_response(
                 self,
                 HTTPStatus.OK,

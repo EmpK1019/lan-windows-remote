@@ -53,9 +53,11 @@ def main() -> int:
         raise RuntimeError("build native video components before running the E2E test")
     lan_remote.native_video_encoder_path = lambda: encoder_path
     original_secure_desktop_active = lan_remote.secure_desktop_active
+    original_native_video_requires_compatibility = lan_remote.native_video_requires_compatibility
     secure_state = {"active": False}
     if args.exercise_secure_transition:
         lan_remote.secure_desktop_active = lambda: secure_state["active"]
+        lan_remote.native_video_requires_compatibility = lambda: secure_state["active"]
 
     with tempfile.TemporaryDirectory() as appdata:
         previous_appdata = os.environ.get("APPDATA")
@@ -374,6 +376,7 @@ def main() -> int:
             else:
                 os.environ["LAN_REMOTE_NATIVE_VIDEO_TEST_PATTERN"] = previous_test_pattern
             lan_remote.secure_desktop_active = original_secure_desktop_active
+            lan_remote.native_video_requires_compatibility = original_native_video_requires_compatibility
     return 0
 
 

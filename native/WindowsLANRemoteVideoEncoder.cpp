@@ -140,9 +140,8 @@ public:
         ComPtr<IDXGIOutput> output)
         : device_(std::move(device)), context_(std::move(context)) {
         ThrowIfFailed(output->GetDesc(&description_), "IDXGIOutput::GetDesc");
-        ComPtr<IDXGIOutput1> output1;
-        ThrowIfFailed(output.As(&output1), "IDXGIOutput1 query");
-        ThrowIfFailed(output1->DuplicateOutput(device_.Get(), &duplication_), "DuplicateOutput");
+        ThrowIfFailed(output.As(&output_), "IDXGIOutput1 query");
+        ThrowIfFailed(output_->DuplicateOutput(device_.Get(), &duplication_), "DuplicateOutput");
         logical_width_ = static_cast<UINT>(
             description_.DesktopCoordinates.right - description_.DesktopCoordinates.left);
         logical_height_ = static_cast<UINT>(
@@ -161,13 +160,20 @@ public:
     }
 
     bool Acquire(const UINT timeout_ms, const bool copy_to_cpu) {
+        if (!duplication_) {
+            const HRESULT duplicate = output_->DuplicateOutput(device_.Get(), &duplication_);
+            if (FAILED(duplicate)) return false;
+            initialized_ = false;
+        }
         DXGI_OUTDUPL_FRAME_INFO frame_info{};
         ComPtr<IDXGIResource> desktop_resource;
         const HRESULT acquire = duplication_->AcquireNextFrame(
             timeout_ms, &frame_info, &desktop_resource);
         if (acquire == DXGI_ERROR_WAIT_TIMEOUT) return false;
         if (acquire == DXGI_ERROR_ACCESS_LOST) {
-            throw std::runtime_error("desktop duplication access was lost");
+            duplication_.Reset();
+            initialized_ = false;
+            return false;
         }
         ThrowIfFailed(acquire, "AcquireNextFrame");
 
@@ -291,6 +297,7 @@ private:
     bool initialized_ = false;
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext> context_;
+    ComPtr<IDXGIOutput1> output_;
     ComPtr<IDXGIOutputDuplication> duplication_;
     ComPtr<ID3D11Texture2D> frame_texture_;
     ComPtr<ID3D11Texture2D> staging_;

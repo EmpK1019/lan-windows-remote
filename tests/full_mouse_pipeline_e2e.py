@@ -215,10 +215,14 @@ class AuditHandler(BaseHTTPRequestHandler):
             )
             return
         if path == "/api/session-status":
+            # This audit intentionally exercises the MJPEG compatibility path.
+            # Normal desktops must stay on H.264, so advertise a confirmed
+            # secure desktop rather than relying on a generic transport error
+            # to select MJPEG.
             self.json_response(
                 {
                     "ok": True,
-                    "secure_desktop_active": False,
+                    "secure_desktop_active": True,
                     "session_locked": False,
                 }
             )
@@ -553,6 +557,7 @@ def main() -> int:
                     "os": "Windows",
                     "view_only": False,
                     "is_self": False,
+                    "video_capabilities": ["native_h264_v1"],
                 },
                 "token": TOKEN,
                 "viewOnly": False,
@@ -635,8 +640,20 @@ def main() -> int:
             time.sleep(0.04)
         with state.lock:
             observed = list(state.frames)
-            screen_times = list(state.screen_request_times)
-            screen_queries = list(state.screen_request_queries)
+            # A confirmed secure desktop may first issue one still-image
+            # bootstrap request while native H.264 is being shut down. The
+            # regression contract here is the subsequent MJPEG stream, whose
+            # cadence and query parameters are what this audit validates.
+            stream_requests = [
+                (timestamp, query)
+                for timestamp, query in zip(
+                    state.screen_request_times,
+                    state.screen_request_queries,
+                )
+                if query.startswith("/screen-stream?")
+            ]
+            screen_times = [timestamp for timestamp, _ in stream_requests]
+            screen_queries = [query for _, query in stream_requests]
             cursor_times = list(state.cursor_request_times)
         if len(screen_times) < 5:
             raise TimeoutError(f"low-latency screen loop produced only {len(screen_times)} frames")

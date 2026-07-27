@@ -1474,20 +1474,26 @@ private:
         }
         SOCKET connected = INVALID_SOCKET;
         for (addrinfo* address = addresses; address; address = address->ai_next) {
+            if (stop_) break;
             SOCKET candidate = socket(address->ai_family, address->ai_socktype, address->ai_protocol);
             if (candidate == INVALID_SOCKET) continue;
+            socket_ = candidate;
             BOOL no_delay = TRUE;
             setsockopt(candidate, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&no_delay), sizeof(no_delay));
             DWORD timeout = 30000;
             setsockopt(candidate, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
             setsockopt(candidate, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-            if (connect(candidate, address->ai_addr, static_cast<int>(address->ai_addrlen)) == 0) {
+            if (connect(candidate, address->ai_addr, static_cast<int>(address->ai_addrlen)) == 0 && !stop_) {
                 connected = candidate;
                 break;
             }
-            closesocket(candidate);
+            SOCKET expected = candidate;
+            if (socket_.compare_exchange_strong(expected, INVALID_SOCKET)) {
+                closesocket(candidate);
+            }
         }
         freeaddrinfo(addresses);
+        if (stop_) throw std::runtime_error("native video connection cancelled");
         if (connected == INVALID_SOCKET) throw std::runtime_error("native video connection failed");
         return connected;
     }
@@ -1512,8 +1518,12 @@ private:
         }
         if (response.size() >= 16 * 1024) throw std::runtime_error("native video CONNECT response is too large");
         const std::size_t first_line = response.find("\r\n");
+        if (first_line != std::string::npos &&
+            response.substr(0, first_line).find(" 423 ") != std::string::npos) {
+            throw std::runtime_error("secure desktop requires MJPEG compatibility path (HTTP 423)");
+        }
         if (first_line == std::string::npos || response.substr(0, first_line).find(" 200 ") == std::string::npos) {
-            throw std::runtime_error("native H.264 was rejected; use the MJPEG compatibility path");
+            throw std::runtime_error("native H.264 connection was rejected");
         }
         std::string lowered = response;
         std::transform(lowered.begin(), lowered.end(), lowered.begin(), [](const unsigned char value) {
@@ -1571,7 +1581,6 @@ private:
             GetClientRect(window_, &client);
             renderer_->Resize(client.right - client.left, client.bottom - client.top);
             const SOCKET connected = Connect();
-            socket_ = connected;
             UpgradeConnection(connected);
 
             std::uint32_t current_generation = 0;

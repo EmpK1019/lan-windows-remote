@@ -87,6 +87,21 @@ class CoreFunctionTests(unittest.TestCase):
             self.assertFalse(lan_remote.secure_desktop_active())
             self.assertTrue(lan_remote.native_video_requires_compatibility())
 
+    def test_unknown_input_desktop_does_not_force_native_video_to_mjpeg(self) -> None:
+        with (
+            patch.object(lan_remote, "current_session_locked", return_value=False),
+            patch.object(lan_remote, "input_desktop_name", return_value=None),
+        ):
+            self.assertTrue(lan_remote.secure_desktop_active())
+            self.assertFalse(lan_remote.native_video_requires_compatibility())
+
+    def test_confirmed_secure_desktop_requires_native_video_compatibility(self) -> None:
+        with (
+            patch.object(lan_remote, "current_session_locked", return_value=False),
+            patch.object(lan_remote, "input_desktop_name", return_value="Winlogon"),
+        ):
+            self.assertTrue(lan_remote.native_video_requires_compatibility())
+
     def test_session_ui_state_covers_unlock_transitions_without_guessing(self) -> None:
         self.assertEqual(lan_remote.session_ui_state(False, "Default"), "unlocked")
         self.assertEqual(lan_remote.session_ui_state(False, "Winlogon"), "secure_prompt")
@@ -140,9 +155,31 @@ class CoreFunctionTests(unittest.TestCase):
         self.assertIn("queue_signal_.notify_all();", native)
         self.assertIn("function startNativeVideoPreview(session)", html)
         self.assertIn("nativeVideoBootstrapVisible", html)
-        self.assertIn("state.nativeVideoBootstrapRenderedFrames + 2", html)
+        self.assertIn('status?.state === "streaming"', html)
+        self.assertIn("renderedFrames > 0", html)
+        self.assertIn("if (!remoteRequiresSecureMjpeg())", html)
         self.assertIn("queueNativeVideoCommand({enabled: false})", html)
         self.assertIn("scheduleNativeVideoRetry(session, 120)", html)
+
+    def test_unlocked_native_video_recovers_inside_h264(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        server = (root / "lan_remote.py").read_text(encoding="utf-8")
+        native = (root / "native" / "WindowsLANRemoteVideo.cpp").read_text(encoding="utf-8")
+        encoder = (root / "native" / "WindowsLANRemoteVideoEncoder.cpp").read_text(encoding="utf-8")
+        html = (root / "web" / "index.html").read_text(encoding="utf-8")
+        host = (root / "packaging" / "ControlWindowHost.cs").read_text(encoding="utf-8")
+
+        self.assertIn("if (!remoteRequiresSecureMjpeg())", html)
+        self.assertIn("scheduleNativeVideoRestart(session, revision, reason)", html)
+        self.assertEqual(html.count("startMjpegFallback(session,"), 2)
+        self.assertIn("desktop_name is not None and desktop_name.casefold() != \"default\"", server)
+        self.assertIn("socket_ = candidate;", native)
+        self.assertIn("socket_.compare_exchange_strong", native)
+        self.assertIn("secure desktop requires MJPEG compatibility path (HTTP 423)", native)
+        self.assertIn("if (!duplication_)", encoder)
+        self.assertIn("duplication_.Reset();", encoder)
+        self.assertNotIn('throw std::runtime_error("desktop duplication access was lost")', encoder)
+        self.assertIn('{ "transport", "native_h264_v1" }', host)
 
     def test_native_video_protocol_round_trip_and_validation(self) -> None:
         message = lan_remote.NativeVideoMessage(
@@ -1331,6 +1368,23 @@ class HttpIntegrationTests(unittest.TestCase):
         self.assertFalse(payload["secure_desktop_active"])
         self.assertEqual(payload["session_ui_state"], "lock_screen")
         self.assertFalse(payload["credential_ui_ready"])
+
+    def test_session_status_does_not_treat_unknown_desktop_as_confirmed_secure(self) -> None:
+        with (
+            patch.object(lan_remote, "current_session_locked", return_value=False),
+            patch.object(lan_remote, "input_desktop_name", return_value=None),
+            patch.object(lan_remote, "foreground_process_name", return_value=None),
+        ):
+            status, _, data = self.request(
+                "GET",
+                "/api/session-status",
+                headers={"X-Remote-Token": "TEST-TEMP-CODE"},
+            )
+        self.assertEqual(status, 200, data)
+        payload = json.loads(data)
+        self.assertFalse(payload["session_locked"])
+        self.assertFalse(payload["secure_desktop_active"])
+        self.assertEqual(payload["input_desktop"], "unknown")
 
     def test_authentication_session_input_and_monitor_endpoints(self) -> None:
         status, _, _ = self.request("GET", "/monitors")
