@@ -30,12 +30,17 @@ PROCESS_SYNCHRONIZE = 0x00100000
 PROCESS_TERMINATE = 0x0001
 WAIT_TIMEOUT = 0x00000102
 SW_RESTORE = 9
+SW_MAXIMIZE = 3
 HWND_TOPMOST = -1
 SWP_NOSIZE = 0x0001
 SWP_NOMOVE = 0x0002
 SWP_SHOWWINDOW = 0x0040
 VK_MENU = 0x12
 KEYEVENTF_KEYUP = 0x0002
+IDC_SIZENWSE = 32642
+IDC_SIZENESW = 32643
+IDC_SIZEWE = 32644
+IDC_SIZENS = 32645
 
 
 class AuditState:
@@ -346,6 +351,8 @@ user32.EnumWindows.argtypes = [ctypes.c_void_p, wintypes.LPARAM]
 user32.EnumWindows.restype = wintypes.BOOL
 user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
 user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+user32.GetWindow.restype = wintypes.HWND
 user32.IsWindowVisible.argtypes = [wintypes.HWND]
 user32.IsWindowVisible.restype = wintypes.BOOL
 user32.GetForegroundWindow.restype = wintypes.HWND
@@ -355,12 +362,16 @@ user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user32.GetWindowTextW.restype = ctypes.c_int
 user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 user32.GetClientRect.restype = wintypes.BOOL
+user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+user32.GetWindowRect.restype = wintypes.BOOL
 user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
 user32.ClientToScreen.restype = wintypes.BOOL
 user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
 user32.SetCursorPos.restype = wintypes.BOOL
 user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
 user32.GetCursorPos.restype = wintypes.BOOL
+user32.LoadCursorW.argtypes = [wintypes.HINSTANCE, ctypes.c_void_p]
+user32.LoadCursorW.restype = wintypes.HANDLE
 user32.GetDC.argtypes = [wintypes.HWND]
 user32.GetDC.restype = wintypes.HDC
 user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
@@ -385,6 +396,8 @@ user32.SetFocus.argtypes = [wintypes.HWND]
 user32.SetFocus.restype = wintypes.HWND
 user32.ShowWindowAsync.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.ShowWindowAsync.restype = wintypes.BOOL
+user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+user32.MonitorFromWindow.restype = wintypes.HANDLE
 user32.SetWindowPos.argtypes = [
     wintypes.HWND,
     wintypes.HWND,
@@ -418,6 +431,30 @@ gdi32.GetPixel.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
 gdi32.GetPixel.restype = wintypes.DWORD
 
 
+class CURSORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("flags", wintypes.DWORD),
+        ("hCursor", wintypes.HANDLE),
+        ("ptScreenPos", wintypes.POINT),
+    ]
+
+
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+    ]
+
+
+user32.GetCursorInfo.argtypes = [ctypes.c_void_p]
+user32.GetCursorInfo.restype = wintypes.BOOL
+user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+user32.GetMonitorInfoW.restype = wintypes.BOOL
+
+
 def window_for_process(process_id: int, timeout: float = 10.0) -> int:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -427,7 +464,11 @@ def window_for_process(process_id: int, timeout: float = 10.0) -> int:
         def callback(window: int, _: int) -> bool:
             owner = wintypes.DWORD()
             user32.GetWindowThreadProcessId(window, ctypes.byref(owner))
-            if owner.value == process_id and user32.IsWindowVisible(window):
+            if (
+                owner.value == process_id
+                and user32.IsWindowVisible(window)
+                and not user32.GetWindow(window, 4)  # GW_OWNER: skip native overlays
+            ):
                 found.append(int(window))
                 return False
             return True
@@ -452,6 +493,130 @@ def window_diagnostics(window: int) -> str:
         f"target={window} target_pid={target_owner.value} target_thread={target_thread} "
         f"foreground={foreground} foreground_pid={owner.value} "
         f"foreground_thread={foreground_thread} foreground_title={title.value!r}"
+    )
+
+
+def window_bounds(window: int) -> wintypes.RECT:
+    bounds = wintypes.RECT()
+    if not user32.GetWindowRect(window, ctypes.byref(bounds)):
+        raise ctypes.WinError()
+    return bounds
+
+
+def verify_native_resize_cursors(window: int) -> None:
+    # lan_remote configures this shared user32 function for its own structure
+    # when the test starts an embedded controller. Use an opaque pointer here
+    # so this independent E2E structure remains valid in both launch modes.
+    user32.GetCursorInfo.argtypes = [ctypes.c_void_p]
+    bounds = window_bounds(window)
+    center_x = (bounds.left + bounds.right) // 2
+    center_y = (bounds.top + bounds.bottom) // 2
+    cursor_handles = {
+        "left": int(user32.LoadCursorW(None, ctypes.c_void_p(IDC_SIZEWE))),
+        "right": int(user32.LoadCursorW(None, ctypes.c_void_p(IDC_SIZEWE))),
+        "top": int(user32.LoadCursorW(None, ctypes.c_void_p(IDC_SIZENS))),
+        "bottom": int(user32.LoadCursorW(None, ctypes.c_void_p(IDC_SIZENS))),
+        "top-left": int(user32.LoadCursorW(None, ctypes.c_void_p(IDC_SIZENWSE))),
+        "top-right": int(user32.LoadCursorW(None, ctypes.c_void_p(IDC_SIZENESW))),
+        "bottom-left": int(user32.LoadCursorW(None, ctypes.c_void_p(IDC_SIZENESW))),
+        "bottom-right": int(user32.LoadCursorW(None, ctypes.c_void_p(IDC_SIZENWSE))),
+    }
+    points = {
+        "left": (bounds.left + 5, center_y),
+        "right": (bounds.right - 5, center_y),
+        "top": (center_x, bounds.top + 5),
+        "bottom": (center_x, bounds.bottom - 5),
+        "top-left": (bounds.left + 5, bounds.top + 5),
+        "top-right": (bounds.right - 5, bounds.top + 5),
+        "bottom-left": (bounds.left + 5, bounds.bottom - 5),
+        "bottom-right": (bounds.right - 5, bounds.bottom - 5),
+    }
+    for direction, (x, y) in points.items():
+        user32.SetCursorPos(x, y)
+        deadline = time.monotonic() + 1
+        actual = 0
+        while time.monotonic() < deadline:
+            info = CURSORINFO()
+            info.cbSize = ctypes.sizeof(info)
+            if not user32.GetCursorInfo(ctypes.byref(info)):
+                raise ctypes.WinError()
+            actual = int(info.hCursor or 0)
+            if actual == cursor_handles[direction]:
+                break
+            time.sleep(0.02)
+        if actual != cursor_handles[direction]:
+            raise RuntimeError(
+                f"native {direction} resize cursor was not displayed: "
+                f"expected={cursor_handles[direction]} actual={actual}"
+            )
+
+
+def verify_maximize_uses_working_area(window: int) -> None:
+    user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    monitor = user32.MonitorFromWindow(window, 2)
+    info = MONITORINFO()
+    info.cbSize = ctypes.sizeof(info)
+    if not monitor or not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+        raise ctypes.WinError()
+    user32.ShowWindowAsync(window, SW_MAXIMIZE)
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        bounds = window_bounds(window)
+        if (
+            bounds.left == info.rcWork.left
+            and bounds.top == info.rcWork.top
+            and bounds.right == info.rcWork.right
+            and bounds.bottom == info.rcWork.bottom
+        ):
+            break
+        time.sleep(0.04)
+    else:
+        raise RuntimeError(
+            "maximize covered the full monitor instead of its working area: "
+            f"window=({bounds.left},{bounds.top},{bounds.right},{bounds.bottom}) "
+            f"work=({info.rcWork.left},{info.rcWork.top},"
+            f"{info.rcWork.right},{info.rcWork.bottom})"
+        )
+    user32.ShowWindowAsync(window, SW_RESTORE)
+    time.sleep(0.2)
+
+
+def exercise_bottom_right_resize(window: int) -> tuple[int, int]:
+    before = window_bounds(window)
+    before_width = before.right - before.left
+    before_height = before.bottom - before.top
+    # Exercise the grip where a person can realistically grab it, rather than
+    # relying on an exact one- or two-pixel outer-edge position.
+    start_x = before.right - 10
+    start_y = before.bottom - 10
+    delta_x = 120
+    delta_y = 80
+    if not user32.SetCursorPos(start_x, start_y):
+        raise ctypes.WinError()
+    time.sleep(0.12)
+    user32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+    try:
+        for step in range(1, 7):
+            user32.SetCursorPos(
+                start_x + round(delta_x * step / 6),
+                start_y + round(delta_y * step / 6),
+            )
+            time.sleep(0.04)
+    finally:
+        user32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        after = window_bounds(window)
+        after_width = after.right - after.left
+        after_height = after.bottom - after.top
+        if after_width >= before_width + 80 and after_height >= before_height + 50:
+            return after_width - before_width, after_height - before_height
+        time.sleep(0.04)
+    raise RuntimeError(
+        "borderless window did not resize from the bottom-right edge: "
+        f"before={before_width}x{before_height} "
+        f"after={after_width}x{after_height}"
     )
 
 
@@ -587,6 +752,12 @@ def main() -> int:
                 + window_diagnostics(window)
             )
 
+        verify_native_resize_cursors(window)
+        verify_maximize_uses_working_area(window)
+        if not force_foreground(window, timeout=2.0):
+            raise RuntimeError("restored remote window could not regain foreground")
+        resize_delta = exercise_bottom_right_resize(window)
+
         rect = wintypes.RECT()
         if not user32.GetClientRect(window, ctypes.byref(rect)):
             raise ctypes.WinError()
@@ -693,6 +864,7 @@ def main() -> int:
         print(
             "FULL_MOUSE_PIPELINE_E2E_OK "
             f"pid={process_id} point={point.x},{point.y} "
+            f"resize={resize_delta[0]}x{resize_delta[1]} "
             f"screen_ms={statistics.median(screen_intervals_ms):.1f} "
             f"cursor_ms={statistics.median(cursor_intervals_ms):.1f} "
             f"display_fps={displayed_fps:.1f} "

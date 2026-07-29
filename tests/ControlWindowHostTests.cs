@@ -28,6 +28,8 @@ internal static class ControlWindowHostTests
             TestRemoteWindowStartup(assembly);
             TestFullscreenRestore(assembly, false);
             TestFullscreenRestore(assembly, true);
+            TestMaximizedWorkingArea(assembly);
+            TestBorderlessResizeHitTesting(assembly);
             TestCloseToTray(assembly);
             TestKeyboardCaptureSurface(assembly);
             TestMouseCaptureMappings(assembly);
@@ -91,7 +93,7 @@ internal static class ControlWindowHostTests
             throw new InvalidOperationException("Remote startup members were not found.");
 
         using (Form mainWindow = (Form)constructor.Invoke(new object[] {
-            new Uri("http://127.0.0.1:8765/?v=1.2.6")
+            new Uri("http://127.0.0.1:8765/?v=1.2.7")
         }))
         using (Form remoteWindow = (Form)constructor.Invoke(new object[] {
             new Uri("http://127.0.0.1:8765/?remote=1&handoff=abcdefghijklmnop")
@@ -156,6 +158,56 @@ internal static class ControlWindowHostTests
         }
     }
 
+    private static void TestMaximizedWorkingArea(Assembly assembly)
+    {
+        Type windowType = RequiredType(assembly, "WindowsLANRemoteControlHost.ControlWindow");
+        ConstructorInfo constructor = windowType.GetConstructor(
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+            null,
+            new[] { typeof(Uri) },
+            null);
+        MethodInfo calculate = windowType.GetMethod(
+            "CalculateMaximizedBounds",
+            BindingFlags.Static | BindingFlags.NonPublic);
+        if (constructor == null || calculate == null)
+            throw new InvalidOperationException("Maximized working-area members were not found.");
+
+        Rectangle primary = (Rectangle)calculate.Invoke(null, new object[] {
+            new Rectangle(100, 50, 1920, 1080),
+            new Rectangle(100, 50, 1920, 1040)
+        });
+        if (primary != new Rectangle(0, 0, 1920, 1040))
+            throw new InvalidOperationException("Maximized bounds did not preserve the taskbar work area.");
+
+        Rectangle secondary = (Rectangle)calculate.Invoke(null, new object[] {
+            new Rectangle(-2560, -180, 2560, 1440),
+            new Rectangle(-2560, -140, 2560, 1400)
+        });
+        if (secondary != new Rectangle(0, 40, 2560, 1400))
+            throw new InvalidOperationException("Secondary-monitor maximized offset was incorrect.");
+
+        using (Form window = (Form)constructor.Invoke(new object[] {
+            new Uri("http://127.0.0.1:8765/?remote=1&handoff=abcdefghijklmnop")
+        }))
+        {
+            SuppressShownHandler(window);
+            window.StartPosition = FormStartPosition.Manual;
+            window.ShowInTaskbar = false;
+            window.Opacity = 0;
+            window.Bounds = new Rectangle(160, 140, 900, 620);
+            window.Show();
+            Application.DoEvents();
+            Screen screen = Screen.FromControl(window);
+            window.WindowState = FormWindowState.Maximized;
+            Application.DoEvents();
+            if (window.Bounds != screen.WorkingArea)
+                throw new InvalidOperationException(
+                    "Actual maximized window did not use the current screen working area: " +
+                    window.Bounds + " vs " + screen.WorkingArea);
+            window.Hide();
+        }
+    }
+
     private static void TestCloseToTray(Assembly assembly)
     {
         Type windowType = RequiredType(assembly, "WindowsLANRemoteControlHost.ControlWindow");
@@ -210,6 +262,78 @@ internal static class ControlWindowHostTests
             Application.DoEvents();
             if (!remoteWindow.IsDisposed)
                 throw new InvalidOperationException("A remote control window was incorrectly hidden to the tray.");
+        }
+    }
+
+    private static void TestBorderlessResizeHitTesting(Assembly assembly)
+    {
+        Type windowType = RequiredType(assembly, "WindowsLANRemoteControlHost.ControlWindow");
+        ConstructorInfo constructor = windowType.GetConstructor(
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+            null,
+            new[] { typeof(Uri) },
+            null);
+        MethodInfo hitTest = windowType.GetMethod(
+            "BorderlessResizeHitTest",
+            BindingFlags.NonPublic | BindingFlags.Static);
+        MethodInfo beginNativeResize = null;
+        foreach (MethodInfo method in windowType.GetMethods(
+            BindingFlags.NonPublic | BindingFlags.Instance))
+        {
+            if (
+                method.Name == "BeginNativeSystemResize" &&
+                method.GetParameters().Length == 1)
+            {
+                beginNativeResize = method;
+                break;
+            }
+        }
+        MethodInfo obsoleteCalculateBounds = windowType.GetMethod(
+            "CalculateBorderlessResizeBounds",
+            BindingFlags.NonPublic | BindingFlags.Static);
+        FieldInfo obsoleteManualResizeState = windowType.GetField(
+            "nativeWindowResizeActive",
+            BindingFlags.NonPublic | BindingFlags.Instance);
+        PropertyInfo createParams = windowType.GetProperty(
+            "CreateParams",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        if (constructor == null || hitTest == null || beginNativeResize == null || createParams == null)
+            throw new InvalidOperationException("Borderless resize members were not found.");
+        if (obsoleteCalculateBounds != null || obsoleteManualResizeState != null)
+            throw new InvalidOperationException("Manual Bounds-based resize implementation was not removed.");
+        Size size = new Size(1000, 700);
+        Func<Point, int> hit = point => (int)hitTest.Invoke(null, new object[] { point, size, 12 });
+        if (hit(new Point(1, 1)) != 13) throw new InvalidOperationException("Top-left resize grip failed.");
+        if (hit(new Point(998, 1)) != 14) throw new InvalidOperationException("Top-right resize grip failed.");
+        if (hit(new Point(1, 698)) != 16) throw new InvalidOperationException("Bottom-left resize grip failed.");
+        if (hit(new Point(998, 698)) != 17) throw new InvalidOperationException("Bottom-right resize grip failed.");
+        if (hit(new Point(10, 300)) != 10) throw new InvalidOperationException("Left resize grip failed at a practical inset.");
+        if (hit(new Point(989, 300)) != 11) throw new InvalidOperationException("Right resize grip failed at a practical inset.");
+        if (hit(new Point(500, 10)) != 12) throw new InvalidOperationException("Top resize grip failed at a practical inset.");
+        if (hit(new Point(500, 689)) != 15) throw new InvalidOperationException("Bottom resize grip failed at a practical inset.");
+        if (hit(new Point(12, 300)) != 1) throw new InvalidOperationException("Resize grip extended past its configured inset.");
+        if (hit(new Point(500, 350)) != 1) throw new InvalidOperationException("Resize center was not client area.");
+
+        using (Form window = (Form)constructor.Invoke(new object[] {
+            new Uri("http://127.0.0.1:8765/?v=1.2.7")
+        }))
+        {
+            CreateParams parameters = (CreateParams)createParams.GetValue(window, null);
+            if ((parameters.Style & 0x00040000) == 0)
+                throw new InvalidOperationException("Native thick-frame sizing style was not enabled.");
+            if (window.FormBorderStyle != FormBorderStyle.None)
+                throw new InvalidOperationException("Resizable window exposed standard Windows chrome.");
+
+            SuppressShownHandler(window);
+            window.StartPosition = FormStartPosition.Manual;
+            window.ShowInTaskbar = false;
+            window.Opacity = 0;
+            window.Bounds = new Rectangle(140, 120, 900, 620);
+            window.Show();
+            Application.DoEvents();
+            if (window.RectangleToScreen(window.ClientRectangle) != window.Bounds)
+                throw new InvalidOperationException("Resizable window reserved a visible non-client border.");
+            window.Hide();
         }
     }
 

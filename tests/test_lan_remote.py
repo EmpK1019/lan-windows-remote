@@ -818,7 +818,9 @@ class CoreFunctionTests(unittest.TestCase):
         self.assertIn("RemoteInputExtraInfo", host)
         self.assertIn("CONNECT /input-stream HTTP/1.1", host)
         self.assertIn('case "configure_native_input"', host)
-        self.assertIn("GetForegroundWindow() == Handle", host)
+        self.assertIn("private bool IsOurForegroundWindow()", host)
+        self.assertGreaterEqual(host.count("IsOurForegroundWindow()"), 3)
+        self.assertIn("GetAncestor(foreground, GaRootOwner) == Handle", host)
         self.assertIn('case "set_keyboard_capture"', host)
         service = (Path(__file__).resolve().parents[1] / "packaging" / "SecureDesktopService.cs").read_text(
             encoding="utf-8"

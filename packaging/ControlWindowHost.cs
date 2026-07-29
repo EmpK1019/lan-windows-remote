@@ -819,8 +819,23 @@ namespace WindowsLANRemoteControlHost
 
     internal sealed class ControlWindow : Form
     {
+        private const int WmGetMinMaxInfo = 0x0024;
+        private const int WmNcCalcSize = 0x0083;
+        private const int WmNcHitTest = 0x0084;
         private const int WmNcLButtonDown = 0x00A1;
+        private const int WmSetCursor = 0x0020;
+        private const int HtClient = 0x0001;
         private const int HtCaption = 0x0002;
+        private const int HtLeft = 0x000A;
+        private const int HtRight = 0x000B;
+        private const int HtTop = 0x000C;
+        private const int HtTopLeft = 0x000D;
+        private const int HtTopRight = 0x000E;
+        private const int HtBottom = 0x000F;
+        private const int HtBottomLeft = 0x0010;
+        private const int HtBottomRight = 0x0011;
+        private const int ResizeGripDip = 12;
+        private const int WsThickFrame = 0x00040000;
         private const int WhKeyboardLl = 13;
         private const int WhMouseLl = 14;
         private const int WmKeyDown = 0x0100;
@@ -847,8 +862,12 @@ namespace WindowsLANRemoteControlHost
         private const uint LlmhfInjected = 0x00000001;
         private const ulong RemoteInputExtraInfo = 0x4C414E52;
         private const int DwmWindowCornerPreference = 33;
+        private const int DwmWindowBorderColor = 34;
         private const int DwmCornerDoNotRound = 1;
         private const int DwmCornerRound = 2;
+        private const int DwmColorNone = unchecked((int)0xFFFFFFFE);
+        private const uint GaRoot = 2;
+        private const uint GaRootOwner = 3;
         private static readonly IntPtr HwndTopMost = new IntPtr(-1);
         private static readonly IntPtr HwndNotTopMost = new IntPtr(-2);
 
@@ -870,6 +889,7 @@ namespace WindowsLANRemoteControlHost
         private IntPtr mouseHook = IntPtr.Zero;
         private LowLevelMouseProc mouseHookProc;
         private volatile bool keyboardCaptureEnabled;
+        private volatile bool nativeSystemResizeActive;
         private readonly object nativeInputLock = new object();
         private readonly Queue<NativeInputMessage> nativeInputQueue = new Queue<NativeInputMessage>();
         private readonly AutoResetEvent nativeInputSignal = new AutoResetEvent(false);
@@ -887,6 +907,102 @@ namespace WindowsLANRemoteControlHost
         private string nativeVideoUnavailableReason = "native video DLL unavailable";
         private NativeGlassToolbar nativeToolbar;
         private bool nativeOverlayRequestedVisible;
+        private NativeResizeGripOverlay nativeResizeGrip;
+
+        private sealed class NativeResizeGripOverlay : Form
+        {
+            private const int WsExToolWindow = 0x00000080;
+            private const int WsExNoActivate = 0x08000000;
+            private readonly ControlWindow owner;
+            private int grip;
+
+            public NativeResizeGripOverlay(ControlWindow ownerWindow)
+            {
+                owner = ownerWindow;
+                AutoScaleMode = AutoScaleMode.None;
+                BackColor = Color.Black;
+                FormBorderStyle = FormBorderStyle.None;
+                // A zero-alpha/color-key window is removed from hit testing by
+                // DWM. Keep a nearly transparent alpha so this native edge
+                // window remains interactive without producing a visible rim.
+                Opacity = 0.01;
+                ShowInTaskbar = false;
+                StartPosition = FormStartPosition.Manual;
+            }
+
+            protected override bool ShowWithoutActivation { get { return true; } }
+
+            protected override CreateParams CreateParams
+            {
+                get
+                {
+                    CreateParams value = base.CreateParams;
+                    value.ExStyle |= WsExToolWindow | WsExNoActivate;
+                    return value;
+                }
+            }
+
+            public void PositionForOwner(Rectangle ownerBounds, int resizeGrip, bool visible)
+            {
+                if (!visible || ownerBounds.Width < 1 || ownerBounds.Height < 1)
+                {
+                    Hide();
+                    return;
+                }
+                grip = Math.Max(1, Math.Min(
+                    resizeGrip,
+                    Math.Min(ownerBounds.Width, ownerBounds.Height) / 3));
+                Bounds = ownerBounds;
+                using (Region border = new Region(Rectangle.Empty))
+                {
+                    border.Union(new Rectangle(0, 0, Width, grip));
+                    border.Union(new Rectangle(0, Height - grip, Width, grip));
+                    border.Union(new Rectangle(0, grip, grip, Height - grip * 2));
+                    border.Union(new Rectangle(Width - grip, grip, grip, Height - grip * 2));
+                    Region = border.Clone();
+                }
+                if (!Visible)
+                {
+                    Show(owner);
+                }
+            }
+
+            protected override void OnMouseMove(MouseEventArgs e)
+            {
+                base.OnMouseMove(e);
+                int hit = BorderlessResizeHitTest(e.Location, ClientSize, grip);
+                Cursor cursor = ResizeCursorForHit(hit);
+                SetCursorNative(cursor.Handle);
+            }
+
+            protected override void OnMouseDown(MouseEventArgs e)
+            {
+                base.OnMouseDown(e);
+                if (e.Button != MouseButtons.Left) return;
+                int hit = BorderlessResizeHitTest(e.Location, ClientSize, grip);
+                if (hit != HtClient)
+                {
+                    owner.BeginNativeSystemResize(hit);
+                }
+            }
+
+            protected override void WndProc(ref Message message)
+            {
+                if (message.Msg == WmSetCursor)
+                {
+                    Point point = PointToClient(Cursor.Position);
+                    int hit = BorderlessResizeHitTest(point, ClientSize, grip);
+                    if (hit != HtClient)
+                    {
+                        Cursor cursor = ResizeCursorForHit(hit);
+                        SetCursorNative(cursor.Handle);
+                        message.Result = new IntPtr(1);
+                        return;
+                    }
+                }
+                base.WndProc(ref message);
+            }
+        }
 
         [DllImport("WindowsLANRemoteVideo.dll", CallingConvention = CallingConvention.StdCall)]
         private static extern IntPtr LANRemoteVideoCreate(IntPtr parent);
@@ -945,6 +1061,19 @@ namespace WindowsLANRemoteControlHost
         [DllImport("WindowsLANRemoteVideo.dll", CallingConvention = CallingConvention.StdCall)]
         private static extern void LANRemoteVideoDestroy(IntPtr handle);
 
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams value = base.CreateParams;
+                // Retain the Windows sizing contract while the custom WebView
+                // chrome and DWM border-color preference keep it visually
+                // borderless.
+                value.Style |= WsThickFrame;
+                return value;
+            }
+        }
+
         [DllImport("user32.dll")]
         private static extern bool ReleaseCapture();
 
@@ -972,6 +1101,21 @@ namespace WindowsLANRemoteControlHost
 
         [DllImport("user32.dll")]
         private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll", EntryPoint = "GetCursorPos")]
+        private static extern bool GetCursorPosNative(out NativePoint point);
+
+        [DllImport("user32.dll", EntryPoint = "SetCursor")]
+        private static extern IntPtr SetCursorNative(IntPtr cursor);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr WindowFromPoint(NativePoint point);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetAncestor(IntPtr window, uint flags);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForWindow(IntPtr window);
 
         [DllImport("user32.dll")]
         private static extern bool SetForegroundWindow(IntPtr window);
@@ -1013,6 +1157,16 @@ namespace WindowsLANRemoteControlHost
         {
             public int X;
             public int Y;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NativeMinMaxInfo
+        {
+            public NativePoint Reserved;
+            public NativePoint MaxSize;
+            public NativePoint MaxPosition;
+            public NativePoint MinTrackSize;
+            public NativePoint MaxTrackSize;
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -1317,6 +1471,8 @@ namespace WindowsLANRemoteControlHost
             {
                 try
                 {
+                    nativeResizeGrip = new NativeResizeGripOverlay(this);
+                    PositionNativeResizeGrip();
                     if (remoteWindow)
                     {
                         PromoteInitialRemoteWindow();
@@ -1385,6 +1541,12 @@ namespace WindowsLANRemoteControlHost
                     Handle,
                     DwmWindowCornerPreference,
                     ref preference,
+                    sizeof(int));
+                int borderColor = DwmColorNone;
+                DwmSetWindowAttribute(
+                    Handle,
+                    DwmWindowBorderColor,
+                    ref borderColor,
                     sizeof(int));
             }
             catch (DllNotFoundException)
@@ -1509,7 +1671,7 @@ namespace WindowsLANRemoteControlHost
                 keyboardCaptureEnabled &&
                 IsHandleCreated &&
                 !IsDisposed &&
-                GetForegroundWindow() == Handle)
+                IsOurForegroundWindow())
             {
                 LowLevelKeyboardInput input = (LowLevelKeyboardInput)Marshal.PtrToStructure(
                     lParam,
@@ -1567,7 +1729,7 @@ namespace WindowsLANRemoteControlHost
 
         private void InitializeMouseHook()
         {
-            if (!remoteWindow || mouseHook != IntPtr.Zero)
+            if (mouseHook != IntPtr.Zero)
             {
                 return;
             }
@@ -1580,8 +1742,7 @@ namespace WindowsLANRemoteControlHost
             if (
                 code < 0 ||
                 !IsHandleCreated ||
-                IsDisposed ||
-                GetForegroundWindow() != Handle)
+                IsDisposed)
             {
                 return CallNextHookEx(mouseHook, code, wParam, lParam);
             }
@@ -1594,6 +1755,31 @@ namespace WindowsLANRemoteControlHost
             }
 
             int message = wParam.ToInt32();
+            // SetProcessDPIAware keeps WinForms screen rectangles in the same
+            // physical coordinate space reported by WH_MOUSE_LL.
+            int inputX = input.Point.X;
+            int inputY = input.Point.Y;
+            if (nativeSystemResizeActive)
+            {
+                // The Windows sizing loop owns all mouse input until the
+                // initiating button is released.
+                return CallNextHookEx(mouseHook, code, wParam, lParam);
+            }
+            IntPtr pointerRoot = GetAncestor(WindowFromPoint(input.Point), GaRoot);
+            if (
+                nativeResizeGrip != null &&
+                nativeResizeGrip.Visible &&
+                pointerRoot == nativeResizeGrip.Handle)
+            {
+                // The transparent native edge window owns resize gestures.
+                // Do not forward them to the remote desktop.
+                return CallNextHookEx(mouseHook, code, wParam, lParam);
+            }
+            if (!IsOurForegroundWindow())
+            {
+                return CallNextHookEx(mouseHook, code, wParam, lParam);
+            }
+
             bool swallow = false;
             lock (nativeInputLock)
             {
@@ -1606,8 +1792,8 @@ namespace WindowsLANRemoteControlHost
                 {
                     return CallNextHookEx(mouseHook, code, wParam, lParam);
                 }
-                bool inside = session.RemoteBounds.Contains(input.Point.X, input.Point.Y) &&
-                    !PointInExclusion(session, input.Point.X, input.Point.Y);
+                bool inside = session.RemoteBounds.Contains(inputX, inputY) &&
+                    !PointInExclusion(session, inputX, inputY);
                 bool dragging = nativePressedButtons.Count > 0;
                 if (!inside && !dragging)
                 {
@@ -1616,7 +1802,7 @@ namespace WindowsLANRemoteControlHost
 
                 int remoteX;
                 int remoteY;
-                MapRemotePoint(session, input.Point.X, input.Point.Y, out remoteX, out remoteY);
+                MapRemotePoint(session, inputX, inputY, out remoteX, out remoteY);
                 lastRemoteX = remoteX;
                 lastRemoteY = remoteY;
 
@@ -1676,6 +1862,95 @@ namespace WindowsLANRemoteControlHost
             return swallow
                 ? new IntPtr(1)
                 : CallNextHookEx(mouseHook, code, wParam, lParam);
+        }
+
+        private bool IsOurForegroundWindow()
+        {
+            IntPtr foreground = GetForegroundWindow();
+            if (foreground == Handle)
+            {
+                return true;
+            }
+            return
+                foreground != IntPtr.Zero &&
+                GetAncestor(foreground, GaRootOwner) == Handle;
+        }
+
+        private static bool IsResizeHit(int hit)
+        {
+            return hit >= HtLeft && hit <= HtBottomRight;
+        }
+
+        private static Cursor ResizeCursorForHit(int hit)
+        {
+            if (hit == HtLeft || hit == HtRight) return Cursors.SizeWE;
+            if (hit == HtTop || hit == HtBottom) return Cursors.SizeNS;
+            if (hit == HtTopLeft || hit == HtBottomRight) return Cursors.SizeNWSE;
+            if (hit == HtTopRight || hit == HtBottomLeft) return Cursors.SizeNESW;
+            return Cursors.Default;
+        }
+
+        private void BeginNativeSystemResize(int resizeHit)
+        {
+            NativePoint screenPoint;
+            if (GetCursorPosNative(out screenPoint))
+            {
+                BeginNativeSystemResize(resizeHit, screenPoint);
+            }
+        }
+
+        private void BeginNativeSystemResize(int resizeHit, NativePoint screenPoint)
+        {
+            if (
+                !IsResizeHit(resizeHit) ||
+                fullscreen ||
+                WindowState != FormWindowState.Normal ||
+                nativeSystemResizeActive)
+            {
+                return;
+            }
+            nativeSystemResizeActive = true;
+            try
+            {
+                BeginInvoke(new Action(delegate
+                {
+                    if (IsDisposed)
+                    {
+                        nativeSystemResizeActive = false;
+                        return;
+                    }
+                    SetForegroundWindow(Handle);
+                    BringToFront();
+                    if (nativeResizeGrip != null)
+                    {
+                        nativeResizeGrip.Hide();
+                    }
+                    ReleaseCapture();
+                    long packed =
+                        ((long)(ushort)screenPoint.X) |
+                        ((long)(ushort)screenPoint.Y << 16);
+                    try
+                    {
+                        // WS_THICKFRAME plus this non-client gesture enters
+                        // Windows' own modal sizing loop. The OS now owns the
+                        // drag, constraints, snapping and resize cursor.
+                        SendMessage(
+                            Handle,
+                            WmNcLButtonDown,
+                            new IntPtr(resizeHit),
+                            new IntPtr(packed));
+                    }
+                    finally
+                    {
+                        nativeSystemResizeActive = false;
+                        PositionNativeResizeGrip();
+                    }
+                }));
+            }
+            catch (InvalidOperationException)
+            {
+                nativeSystemResizeActive = false;
+            }
         }
 
         private bool PointInExclusion(NativeInputSession session, int x, int y)
@@ -2118,6 +2393,31 @@ namespace WindowsLANRemoteControlHost
                 new Point(
                     origin.X + Math.Max(0, (ClientSize.Width - nativeToolbar.Width) / 2),
                     origin.Y + 8));
+        }
+
+        private void PositionNativeResizeGrip()
+        {
+            if (!IsHandleCreated || nativeResizeGrip == null || nativeResizeGrip.IsDisposed)
+            {
+                return;
+            }
+            bool shouldShow =
+                Visible &&
+                !fullscreen &&
+                WindowState == FormWindowState.Normal &&
+                !nativeSystemResizeActive;
+            nativeResizeGrip.PositionForOwner(
+                Bounds,
+                EffectiveResizeGrip(),
+                shouldShow);
+            if (
+                shouldShow &&
+                remoteWindow &&
+                nativeToolbar != null &&
+                nativeToolbar.Visible)
+            {
+                nativeToolbar.BringToFront();
+            }
         }
 
         private void SendNativeOverlayAction(string action, string value)
@@ -2635,6 +2935,118 @@ namespace WindowsLANRemoteControlHost
             ApplyWindowCornerPreference();
         }
 
+        private static int BorderlessResizeHitTest(Point point, Size windowSize, int grip)
+        {
+            if (windowSize.Width < 1 || windowSize.Height < 1 || grip < 1)
+            {
+                return HtClient;
+            }
+            bool left = point.X >= 0 && point.X < grip;
+            bool right = point.X < windowSize.Width && point.X >= windowSize.Width - grip;
+            bool top = point.Y >= 0 && point.Y < grip;
+            bool bottom = point.Y < windowSize.Height && point.Y >= windowSize.Height - grip;
+            if (top && left) return HtTopLeft;
+            if (top && right) return HtTopRight;
+            if (bottom && left) return HtBottomLeft;
+            if (bottom && right) return HtBottomRight;
+            if (left) return HtLeft;
+            if (right) return HtRight;
+            if (top) return HtTop;
+            if (bottom) return HtBottom;
+            return HtClient;
+        }
+
+        private static Rectangle CalculateMaximizedBounds(
+            Rectangle monitorBounds,
+            Rectangle workingArea)
+        {
+            return new Rectangle(
+                workingArea.Left - monitorBounds.Left,
+                workingArea.Top - monitorBounds.Top,
+                workingArea.Width,
+                workingArea.Height);
+        }
+
+        private int EffectiveResizeGrip()
+        {
+            uint dpi = 96;
+            try
+            {
+                uint windowDpi = GetDpiForWindow(Handle);
+                if (windowDpi >= 96 && windowDpi <= 768)
+                {
+                    dpi = windowDpi;
+                }
+            }
+            catch (EntryPointNotFoundException)
+            {
+                // Windows 10/11 provide per-window DPI. Older versions keep
+                // the 96-DPI fallback.
+            }
+            return Math.Max(
+                ResizeGripDip,
+                (int)Math.Round(ResizeGripDip * dpi / 96.0));
+        }
+
+        protected override void WndProc(ref Message message)
+        {
+            if (
+                message.Msg == WmGetMinMaxInfo &&
+                message.LParam != IntPtr.Zero &&
+                !fullscreen)
+            {
+                Screen screen = Screen.FromHandle(Handle);
+                Rectangle maximizedBounds = CalculateMaximizedBounds(
+                    screen.Bounds,
+                    screen.WorkingArea);
+                NativeMinMaxInfo info = (NativeMinMaxInfo)Marshal.PtrToStructure(
+                    message.LParam,
+                    typeof(NativeMinMaxInfo));
+                info.MaxPosition.X = maximizedBounds.X;
+                info.MaxPosition.Y = maximizedBounds.Y;
+                info.MaxSize.X = maximizedBounds.Width;
+                info.MaxSize.Y = maximizedBounds.Height;
+                info.MinTrackSize.X = MinimumSize.Width;
+                info.MinTrackSize.Y = MinimumSize.Height;
+                Marshal.StructureToPtr(info, message.LParam, false);
+                message.Result = IntPtr.Zero;
+                return;
+            }
+            if (
+                message.Msg == WmNcCalcSize &&
+                message.WParam != IntPtr.Zero &&
+                !fullscreen)
+            {
+                // WS_THICKFRAME keeps the native Windows sizing loop, but its
+                // non-client frame must not reserve or paint any pixels around
+                // the custom WebView chrome.
+                message.Result = IntPtr.Zero;
+                return;
+            }
+            base.WndProc(ref message);
+            if (
+                message.Msg != WmNcHitTest ||
+                fullscreen ||
+                WindowState != FormWindowState.Normal ||
+                message.Result.ToInt32() != HtClient)
+            {
+                return;
+            }
+            long packed = message.LParam.ToInt64();
+            Point screenPoint = new Point(
+                unchecked((short)(packed & 0xFFFF)),
+                unchecked((short)((packed >> 16) & 0xFFFF)));
+            Point clientPoint = PointToClient(screenPoint);
+            int hit = BorderlessResizeHitTest(
+                clientPoint,
+                ClientSize,
+                EffectiveResizeGrip());
+            if (hit != HtClient)
+            {
+                message.Result = new IntPtr(hit);
+            }
+        }
+
         protected override void OnSizeChanged(EventArgs e)
         {
             base.OnSizeChanged(e);
@@ -2644,18 +3056,21 @@ namespace WindowsLANRemoteControlHost
             }
             ApplyWindowCornerPreference();
             UpdateNativeOverlayVisibility();
+            PositionNativeResizeGrip();
         }
 
         protected override void OnLocationChanged(EventArgs e)
         {
             base.OnLocationChanged(e);
             PositionNativeOverlays();
+            PositionNativeResizeGrip();
         }
 
         protected override void OnVisibleChanged(EventArgs e)
         {
             base.OnVisibleChanged(e);
             UpdateNativeOverlayVisibility();
+            PositionNativeResizeGrip();
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
@@ -2676,6 +3091,11 @@ namespace WindowsLANRemoteControlHost
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             keyboardCaptureEnabled = false;
+            if (nativeResizeGrip != null)
+            {
+                nativeResizeGrip.Dispose();
+                nativeResizeGrip = null;
+            }
             if (nativeToolbar != null)
             {
                 nativeToolbar.Dispose();
