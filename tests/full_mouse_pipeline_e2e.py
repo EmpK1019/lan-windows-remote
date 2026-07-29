@@ -216,14 +216,10 @@ class AuditHandler(BaseHTTPRequestHandler):
             )
             return
         if path == "/api/session-status":
-            # This audit intentionally exercises the MJPEG compatibility path.
-            # Normal desktops must stay on H.264, so advertise a confirmed
-            # secure desktop rather than relying on a generic transport error
-            # to select MJPEG.
             self.json_response(
                 {
                     "ok": True,
-                    "secure_desktop_active": True,
+                    "secure_desktop_active": False,
                     "session_locked": False,
                 }
             )
@@ -563,7 +559,7 @@ def main() -> int:
                     "os": "Windows",
                     "view_only": False,
                     "is_self": False,
-                    "video_capabilities": ["native_h264_v1"],
+                    "video_capabilities": ["mjpeg_v1"],
                 },
                 "token": TOKEN,
                 "viewOnly": False,
@@ -655,10 +651,8 @@ def main() -> int:
             time.sleep(0.04)
         with state.lock:
             observed = list(state.frames)
-            # A confirmed secure desktop may first issue one still-image
-            # bootstrap request while native H.264 is being shut down. The
-            # regression contract here is the subsequent MJPEG stream, whose
-            # cadence and query parameters are what this audit validates.
+            # Ignore a possible still-image bootstrap request; this regression
+            # contract validates the persistent MJPEG stream itself.
             stream_requests = [
                 (timestamp, query)
                 for timestamp, query in zip(

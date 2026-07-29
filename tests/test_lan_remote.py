@@ -139,7 +139,7 @@ class CoreFunctionTests(unittest.TestCase):
         disconnect.assert_called_once_with(7)
         self.assertEqual(wait_locked.call_args_list, [call(7, 1.0), call(7)])
 
-    def test_lock_events_and_first_frame_gate_are_wired_into_native_paths(self) -> None:
+    def test_lock_events_and_mjpeg_primary_transport_are_wired(self) -> None:
         root = Path(__file__).resolve().parents[1]
         service = (root / "packaging" / "SecureDesktopService.cs").read_text(encoding="utf-8")
         native = (root / "native" / "WindowsLANRemoteVideo.cpp").read_text(encoding="utf-8")
@@ -153,33 +153,23 @@ class CoreFunctionTests(unittest.TestCase):
         self.assertIn("next_first_frame_keyframe", native)
         self.assertIn("(pending_sample_ && visible_.load())", native)
         self.assertIn("queue_signal_.notify_all();", native)
-        self.assertIn("function startNativeVideoPreview(session)", html)
-        self.assertIn("nativeVideoBootstrapVisible", html)
-        self.assertIn('status?.state === "streaming"', html)
-        self.assertIn("renderedFrames > 0", html)
-        self.assertIn("if (!remoteRequiresSecureMjpeg())", html)
+        self.assertIn("function startDesktopScreenStream(session)", html)
+        self.assertIn("startDesktopScreenStream(session);", html)
+        self.assertIn("quality=${encodeURIComponent(quality)}", html)
+        self.assertNotIn("if (!remoteRequiresSecureMjpeg())", html)
         self.assertIn("queueNativeVideoCommand({enabled: false})", html)
-        self.assertIn("scheduleNativeVideoRetry(session, 120)", html)
+        self.assertEqual(lan_remote.video_capabilities(), ["mjpeg_v1"])
 
-    def test_unlocked_native_video_recovers_inside_h264(self) -> None:
+    def test_mjpeg_remains_primary_on_normal_and_secure_desktops(self) -> None:
         root = Path(__file__).resolve().parents[1]
         server = (root / "lan_remote.py").read_text(encoding="utf-8")
-        native = (root / "native" / "WindowsLANRemoteVideo.cpp").read_text(encoding="utf-8")
-        encoder = (root / "native" / "WindowsLANRemoteVideoEncoder.cpp").read_text(encoding="utf-8")
         html = (root / "web" / "index.html").read_text(encoding="utf-8")
-        host = (root / "packaging" / "ControlWindowHost.cs").read_text(encoding="utf-8")
 
-        self.assertIn("if (!remoteRequiresSecureMjpeg())", html)
-        self.assertIn("scheduleNativeVideoRestart(session, revision, reason)", html)
-        self.assertEqual(html.count("startMjpegFallback(session,"), 2)
-        self.assertIn("desktop_name is not None and desktop_name.casefold() != \"default\"", server)
-        self.assertIn("socket_ = candidate;", native)
-        self.assertIn("socket_.compare_exchange_strong", native)
-        self.assertIn("secure desktop requires MJPEG compatibility path (HTTP 423)", native)
-        self.assertIn("if (!duplication_)", encoder)
-        self.assertIn("duplication_.Reset();", encoder)
-        self.assertNotIn('throw std::runtime_error("desktop duplication access was lost")', encoder)
-        self.assertIn('{ "transport", "native_h264_v1" }', host)
+        self.assertIn("return [MJPEG_VIDEO_CAPABILITY]", server)
+        self.assertIn('self.send_header("X-LAN-Video-Transport", MJPEG_VIDEO_CAPABILITY)', server)
+        self.assertNotIn('"MJPEG 仅用于锁屏与安全桌面"', server)
+        self.assertIn("startDesktopScreenStream(session);", html)
+        self.assertIn("document.body.classList.remove(\"native-video-active\")", html)
 
     def test_native_video_protocol_round_trip_and_validation(self) -> None:
         message = lan_remote.NativeVideoMessage(
@@ -791,6 +781,7 @@ class CoreFunctionTests(unittest.TestCase):
         self.assertIn("设备负载过高时优先保画质并自动降低实际帧率", html)
         self.assertIn("session.fpsLimit = fpsLimit", html)
         self.assertIn('endpoint(\n        `/screen-stream?monitor=', html)
+        self.assertIn("&quality=${encodeURIComponent(quality)}", html)
         self.assertIn("REMOTE_CURSOR_STREAM_FPS = 120", html)
         self.assertIn("REMOTE_CURSOR_RECONNECT_MS = 80", html)
         self.assertIn("30 / 60 / 120 FPS 仅为上限", html)
@@ -1647,11 +1638,10 @@ class HttpIntegrationTests(unittest.TestCase):
         try:
             with (
                 patch.object(lan_remote, "secure_desktop_active", return_value=False),
-                patch.object(lan_remote, "native_video_requires_compatibility", return_value=True),
                 patch.object(lan_remote, "capture_low_latency_screen", capture),
             ):
                 connection.sendall(
-                    b"GET /screen-stream?monitor=all&cursor=0&fps=120&token=TEST-TEMP-CODE HTTP/1.1\r\n"
+                    b"GET /screen-stream?monitor=all&cursor=0&fps=120&quality=clear&token=TEST-TEMP-CODE HTTP/1.1\r\n"
                     b"Host: 127.0.0.1\r\nConnection: close\r\n\r\n"
                 )
                 response = bytearray()
@@ -1663,8 +1653,10 @@ class HttpIntegrationTests(unittest.TestCase):
         self.assertIn(b"multipart/x-mixed-replace; boundary=lan-remote-frame", response)
         self.assertIn(b"X-Remote-FPS: 120", response)
         self.assertIn(b"X-Remote-FPS-Limit: 120", response)
+        self.assertIn(b"X-Remote-Quality: clear", response)
+        self.assertIn(b"X-LAN-Video-Transport: mjpeg_v1", response)
         self.assertIn(b"Content-Length: 10", response)
-        capture.assert_called_with("all", 120)
+        capture.assert_called_with("all", 120, "clear")
 
         status, _, _ = self.request(
             "GET",
@@ -1673,14 +1665,47 @@ class HttpIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(status, 400)
 
-        with patch.object(lan_remote, "native_video_requires_compatibility", return_value=False):
-            status, _, data = self.request(
-                "GET",
-                "/screen-stream?monitor=all&fps=60",
-                headers={"X-Remote-Token": "TEST-TEMP-CODE"},
-            )
-        self.assertEqual(status, 409)
-        self.assertIn("锁屏", data.decode("utf-8"))
+        status, _, _ = self.request(
+            "GET",
+            "/screen-stream?monitor=all&fps=60&quality=ultra",
+            headers={"X-Remote-Token": "TEST-TEMP-CODE"},
+        )
+        self.assertEqual(status, 400)
+
+    def test_screen_stream_keeps_one_mjpeg_connection_across_secure_desktop_transition(self) -> None:
+        secure_state_checks = 0
+
+        def secure_desktop_sequence() -> bool:
+            nonlocal secure_state_checks
+            secure_state_checks += 1
+            return secure_state_checks >= 2
+
+        normal_capture = Mock(return_value=(b"normal-frame", "image/jpeg", 1920, 1080))
+        secure_capture = Mock(return_value=(b"secure-frame", "image/jpeg"))
+        connection = socket.create_connection(("127.0.0.1", self.state.port), timeout=3)
+        connection.settimeout(3)
+        try:
+            with (
+                patch.object(lan_remote, "secure_desktop_active", side_effect=secure_desktop_sequence),
+                patch.object(lan_remote, "capture_low_latency_screen", normal_capture),
+                patch.object(lan_remote, "capture_secure_desktop", secure_capture),
+                patch.object(lan_remote, "screen_rect", return_value=(0, 0, 1920, 1080)),
+            ):
+                connection.sendall(
+                    b"GET /screen-stream?monitor=all&cursor=0&fps=60&quality=clear&token=TEST-TEMP-CODE HTTP/1.1\r\n"
+                    b"Host: 127.0.0.1\r\nConnection: close\r\n\r\n"
+                )
+                response = bytearray()
+                while b"normal-frame" not in response or b"secure-frame" not in response:
+                    response.extend(connection.recv(4096))
+        finally:
+            connection.close()
+
+        self.assertIn(b" 200 ", response.split(b"\r\n", 1)[0])
+        self.assertIn(b"normal-frame", response)
+        self.assertIn(b"secure-frame", response)
+        normal_capture.assert_called_once_with("all", 60, "clear")
+        secure_capture.assert_called_with("all", False, "clear")
 
     def test_cursor_stream_is_persistent_authenticated_and_source_aware(self) -> None:
         cursor = {"visible": True, "x": 44, "y": 55, "width": 100, "height": 80}

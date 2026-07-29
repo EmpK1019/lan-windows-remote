@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.2.5",
+    [string]$Version = "1.2.6",
     [switch]$SkipDependencyInstall
 )
 
@@ -93,29 +93,7 @@ if (-not $AutomatedTestsPassed) {
 
 & $VenvPython (Join-Path $Root "tests\low_latency_screen_stream_e2e.py") --fps 120
 if ($LASTEXITCODE -ne 0) {
-    throw "Low-latency screen stream failed the 33 FPS release gate with exit code $LASTEXITCODE."
-}
-
-foreach ($NativeFps in @(30, 60, 120)) {
-    & $VenvPython `
-        (Join-Path $Root "tests\native_video_pipeline_e2e.py") `
-        --fps $NativeFps `
-        --measure-seconds 3 `
-        --native-dir $NativeBuildDir `
-        --enforce-performance
-    if ($LASTEXITCODE -ne 0) {
-        throw "Native H.264 $NativeFps FPS end-to-end gate failed with exit code $LASTEXITCODE."
-    }
-}
-
-& $VenvPython `
-    (Join-Path $Root "tests\native_video_pipeline_e2e.py") `
-    --fps 30 `
-    --measure-seconds 1 `
-    --native-dir $NativeBuildDir `
-    --exercise-secure-transition
-if ($LASTEXITCODE -ne 0) {
-    throw "Native secure-desktop fallback/recovery E2E failed with exit code $LASTEXITCODE."
+    throw "Quality-first MJPEG screen stream failed its release gate with exit code $LASTEXITCODE."
 }
 
 & powershell.exe `
@@ -238,24 +216,6 @@ if ($LASTEXITCODE -ne 0) {
 & $ControlHostTestPath $ControlHostPath
 if ($LASTEXITCODE -ne 0) {
     throw "Control window host state tests failed with exit code $LASTEXITCODE."
-}
-
-& $VenvPython `
-    (Join-Path $Root "tests\native_video_pipeline_e2e.py") `
-    --fps 60 `
-    --measure-seconds 3 `
-    --native-dir $PortableDir `
-    --enforce-performance
-if ($LASTEXITCODE -ne 0) {
-    throw "Packaged native H.264 pipeline failed with exit code $LASTEXITCODE."
-}
-
-& $VenvPython `
-    (Join-Path $Root "tests\packaged_native_video_host_e2e.py") `
-    --control-host $ControlHostPath `
-    --native-dir $PortableDir
-if ($LASTEXITCODE -ne 0) {
-    throw "Packaged WebView2/native H.264 host E2E failed with exit code $LASTEXITCODE."
 }
 
 foreach ($InteractiveTest in @(

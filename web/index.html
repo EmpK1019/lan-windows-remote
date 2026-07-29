@@ -3236,7 +3236,7 @@
       state.remoteFrameHeight = Number(monitor?.height) || image.naturalHeight;
       $("remoteHint").classList.add("hidden");
       setRemoteStatus(
-        `已连接 · ${monitor?.label || "远端屏幕"} · ${state.remoteFrameWidth} × ${state.remoteFrameHeight} · 最高 ${fpsLimit} FPS`
+        `MJPEG · ${controlQualityLabel(sessionControlQuality(session))} · 画质优先自适应 · ${monitor?.label || "远端屏幕"} · ${state.remoteFrameWidth} × ${state.remoteFrameHeight} · 最高 ${fpsLimit} FPS`
       );
       scheduleNativeInputSync();
       updateRemoteCursorOverlay();
@@ -3302,14 +3302,6 @@
     }
 
     function startMjpegFallback(session, reason = "", retryable = true) {
-      if (!remoteRequiresSecureMjpeg()) {
-        scheduleNativeVideoRestart(
-          session,
-          state.nativeVideoRevision,
-          reason || "普通桌面禁止切换到 MJPEG"
-        );
-        return;
-      }
       state.nativeVideoRevision += 1;
       clearTimeout(state.nativeVideoStatusTimer);
       state.nativeVideoStatusTimer = 0;
@@ -3322,9 +3314,8 @@
       queueNativeVideoCommand({enabled: false});
       window.pywebview?.api?.set_native_overlay_state?.({visible: false}).catch(() => {});
       if (!session?.connected || session !== state.session) return;
-      setRemoteStatus(`MJPEG 锁屏兼容模式 · ${controlQualityLabel(sessionControlQuality(session))} · 最高 ${sessionControlFps(session)} FPS${reason ? ` · ${reason}` : ""}`);
+      setRemoteStatus(`MJPEG · ${controlQualityLabel(sessionControlQuality(session))} · 最高 ${sessionControlFps(session)} FPS${reason ? ` · ${reason}` : ""}`);
       startDesktopScreenStream(session);
-      if (retryable) scheduleNativeVideoRetry(session);
     }
 
     function remoteRequiresSecureMjpeg() {
@@ -3504,6 +3495,7 @@
       const revision = state.frameRequestRevision;
       const monitorId = session.monitorId || "all";
       const fpsLimit = sessionControlFps(session);
+      const quality = sessionControlQuality(session);
       const image = $("remoteScreen");
       let ready = false;
       state.loadingFrame = true;
@@ -3541,7 +3533,7 @@
         state.refreshTimer = setTimeout(refreshScreen, 350);
       };
       image.src = endpoint(
-        `/screen-stream?monitor=${encodeURIComponent(monitorId)}&cursor=0&fps=${fpsLimit}&t=${Date.now()}`
+        `/screen-stream?monitor=${encodeURIComponent(monitorId)}&cursor=0&fps=${fpsLimit}&quality=${encodeURIComponent(quality)}&t=${Date.now()}`
       );
       waitForFirstFrame();
     }
@@ -3564,18 +3556,13 @@
         openPair(mode);
         return;
       }
-      const nativeAdvertised = Array.isArray(session.device.video_capabilities) &&
-        session.device.video_capabilities.includes("native_h264_v1");
-      if (remoteWindowMode && nativeAdvertised && window.pywebview?.api?.configure_native_video) {
-        startNativeVideo(session);
-      } else {
-        state.nativeVideoPhase = "unavailable";
-        state.loadingFrame = false;
-        setRemoteStatus(
-          nativeAdvertised ? "原生 H.264 控制窗口暂时不可用" : "对端未提供原生 H.264",
-          true
-        );
-      }
+      state.nativeVideoPhase = "unavailable";
+      state.nativeVideoActive = false;
+      state.nativeVideoBootstrapVisible = false;
+      document.body.classList.remove("native-video-active");
+      queueNativeVideoCommand({enabled: false});
+      window.pywebview?.api?.set_native_overlay_state?.({visible: false}).catch(() => {});
+      startDesktopScreenStream(session);
     }
 
     function updateRemoteCursorOverlay() {

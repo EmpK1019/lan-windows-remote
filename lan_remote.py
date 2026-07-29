@@ -60,7 +60,7 @@ if platform.system() == "Windows":
 
 
 APP_NAME = "Windows LAN Remote"
-APP_VERSION = "1.2.5"
+APP_VERSION = "1.2.6"
 GITHUB_REPOSITORY = "EmpK1019/lan-windows-remote"
 GITHUB_LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPOSITORY}/releases/latest"
 DEFAULT_PORT = 8765
@@ -293,10 +293,7 @@ def native_video_encoder_path() -> Path | None:
 
 
 def video_capabilities() -> list[str]:
-    capabilities = [MJPEG_VIDEO_CAPABILITY]
-    if native_video_encoder_path() is not None:
-        capabilities.insert(0, NATIVE_VIDEO_CAPABILITY)
-    return capabilities
+    return [MJPEG_VIDEO_CAPABILITY]
 
 
 def load_embedded_interface() -> str:
@@ -1660,21 +1657,24 @@ JPEG_QUALITY_GUID = GUID(
     0x452D,
     (ctypes.c_ubyte * 8)(0x9C, 0xDD, 0x5D, 0xB3, 0x51, 0x05, 0xE7, 0xEB),
 )
-JPEG_QUALITY = 65
+JPEG_QUALITY = 82
 ENCODER_PARAMETER_VALUE_TYPE_LONG = 4
 LOW_LATENCY_CAPTURE_FPS = 120
 LOW_LATENCY_STREAM_FPS = 60
 CONTROL_STREAM_FPS_OPTIONS = frozenset({30, 60, 120})
 CONTROL_STREAM_QUALITY_OPTIONS = frozenset({"clear", "balanced", "smooth"})
-LOW_LATENCY_MAX_WIDTH = 1920
-LOW_LATENCY_MAX_HEIGHT = 1080
-HIGH_FPS_MAX_WIDTH = 1024
-HIGH_FPS_MAX_HEIGHT = 576
-LOW_LATENCY_JPEG_QUALITY = 55
-HIGH_FPS_JPEG_QUALITY = 48
+MJPEG_QUALITY_PROFILES: dict[str, tuple[int, int, int, int]] = {
+    "clear": (1920, 1200, 86, 2),
+    "balanced": (1600, 1000, 76, 2),
+    "smooth": (1280, 800, 64, 2),
+}
 SCREEN_STREAM_BOUNDARY = "lan-remote-frame"
 REMOTE_CURSOR_STREAM_FPS = 120
 MAX_DESKTOP_BACKGROUND_BYTES = 128 * 1024 * 1024
+
+
+def mjpeg_quality_profile(quality: str) -> tuple[int, int, int, int]:
+    return MJPEG_QUALITY_PROFILES.get(quality, MJPEG_QUALITY_PROFILES["clear"])
 
 
 def configure_win32_signatures() -> None:
@@ -1790,6 +1790,22 @@ def configure_win32_signatures() -> None:
         wintypes.DWORD,
     ]
     gdi32.BitBlt.restype = wintypes.BOOL
+    gdi32.StretchBlt.argtypes = [
+        wintypes.HDC,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.HDC,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.DWORD,
+    ]
+    gdi32.StretchBlt.restype = wintypes.BOOL
+    gdi32.SetStretchBltMode.argtypes = [wintypes.HDC, ctypes.c_int]
+    gdi32.SetStretchBltMode.restype = ctypes.c_int
     gdi32.GetDIBits.argtypes = [
         wintypes.HDC,
         wintypes.HBITMAP,
@@ -2051,13 +2067,12 @@ class LowLatencyDesktopCapture:
             self.retry_after = time.monotonic() + 2.0
             raise
 
-    @staticmethod
-    def _downsample_divisor(width: int, height: int, max_width: int, max_height: int) -> int:
-        width_divisor = max(1, (width + max_width - 1) // max_width)
-        height_divisor = max(1, (height + max_height - 1) // max_height)
-        return max(width_divisor, height_divisor)
-
-    def capture(self, monitor_id: str = "all", fps_limit: int = LOW_LATENCY_STREAM_FPS) -> tuple[bytes, str, int, int]:
+    def capture(
+        self,
+        monitor_id: str = "all",
+        fps_limit: int = LOW_LATENCY_STREAM_FPS,
+        quality: str = "clear",
+    ) -> tuple[bytes, str, int, int]:
         monitors = enumerate_monitors()
         source_left, source_top, source_width, source_height = screen_rect(monitor_id)
         selected = (
@@ -2085,32 +2100,32 @@ class LowLatencyDesktopCapture:
                     raise RuntimeError(f"DXGI display produced no frame: {monitor['id']}")
                 frames.append((monitor, frame))
 
-            high_fps = fps_limit > LOW_LATENCY_STREAM_FPS
-            max_width = HIGH_FPS_MAX_WIDTH if high_fps else LOW_LATENCY_MAX_WIDTH
-            max_height = HIGH_FPS_MAX_HEIGHT if high_fps else LOW_LATENCY_MAX_HEIGHT
-            divisor = self._downsample_divisor(source_width, source_height, max_width, max_height)
-            output_width = max(1, (source_width + divisor - 1) // divisor)
-            output_height = max(1, (source_height + divisor - 1) // divisor)
+            max_width, max_height, jpeg_quality, subsampling = mjpeg_quality_profile(quality)
+            scale = min(1.0, max_width / source_width, max_height / source_height)
+            output_width = max(1, round(source_width * scale))
+            output_height = max(1, round(source_height * scale))
             if len(frames) == 1:
-                pixels = frames[0][1][::divisor, ::divisor]
+                pixels = frames[0][1]
             else:
-                pixels = np.zeros((output_height, output_width, 3), dtype=np.uint8)
+                pixels = np.zeros((source_height, source_width, 3), dtype=np.uint8)
                 for monitor, frame in frames:
-                    scaled = frame[::divisor, ::divisor]
-                    x = max(0, round((int(monitor["left"]) - source_left) / divisor))
-                    y = max(0, round((int(monitor["top"]) - source_top) / divisor))
-                    height = min(int(scaled.shape[0]), output_height - y)
-                    width = min(int(scaled.shape[1]), output_width - x)
+                    x = max(0, int(monitor["left"]) - source_left)
+                    y = max(0, int(monitor["top"]) - source_top)
+                    height = min(int(frame.shape[0]), source_height - y)
+                    width = min(int(frame.shape[1]), source_width - x)
                     if width > 0 and height > 0:
-                        pixels[y : y + height, x : x + width] = scaled[:height, :width]
+                        pixels[y : y + height, x : x + width] = frame[:height, :width]
 
+            image = Image.fromarray(pixels, "RGB")
+            if image.size != (output_width, output_height):
+                image = image.resize((output_width, output_height), Image.Resampling.BOX)
             output = io.BytesIO()
-            Image.fromarray(pixels, "RGB").save(
+            image.save(
                 output,
                 format="JPEG",
-                quality=HIGH_FPS_JPEG_QUALITY if high_fps else LOW_LATENCY_JPEG_QUALITY,
+                quality=jpeg_quality,
                 optimize=False,
-                subsampling=2,
+                subsampling=subsampling,
             )
             return output.getvalue(), "image/jpeg", source_width, source_height
 
@@ -2270,7 +2285,7 @@ def hresult_failed(hr: int) -> bool:
     return ctypes.c_long(hr).value < 0
 
 
-def encode_hbitmap_jpeg(bitmap: int) -> bytes:
+def encode_hbitmap_jpeg(bitmap: int, jpeg_quality: int = JPEG_QUALITY) -> bytes:
     ensure_gdiplus_started()
     gdiplus = ctypes.windll.gdiplus
     ole32 = ctypes.windll.ole32
@@ -2287,7 +2302,7 @@ def encode_hbitmap_jpeg(bitmap: int) -> bytes:
         if hresult_failed(hr):
             raise OSError(f"CreateStreamOnHGlobal failed with HRESULT 0x{hr & 0xFFFFFFFF:08x}")
 
-        quality = wintypes.ULONG(JPEG_QUALITY)
+        quality = wintypes.ULONG(max(1, min(100, int(jpeg_quality))))
         encoder_parameters = ENCODER_PARAMETERS()
         encoder_parameters.Count = 1
         encoder_parameters.Parameter[0] = ENCODER_PARAMETER(
@@ -2325,10 +2340,22 @@ def encode_hbitmap_jpeg(bitmap: int) -> bytes:
             release_com_object(stream)
 
 
-def capture_screen_jpeg(monitor_id: str = "all", include_cursor: bool = True) -> bytes:
+def capture_screen_jpeg(
+    monitor_id: str = "all",
+    include_cursor: bool = True,
+    jpeg_quality: int = JPEG_QUALITY,
+    max_width: int | None = None,
+    max_height: int | None = None,
+) -> bytes:
     user32 = ctypes.windll.user32
     gdi32 = ctypes.windll.gdi32
     left, top, width, height = screen_rect(monitor_id)
+    if max_width and max_height and not include_cursor:
+        scale = min(1.0, max_width / width, max_height / height)
+    else:
+        scale = 1.0
+    capture_width = max(1, round(width * scale))
+    capture_height = max(1, round(height * scale))
 
     with SCREEN_LOCK:
         screen_dc = user32.GetDC(None)
@@ -2343,7 +2370,7 @@ def capture_screen_jpeg(monitor_id: str = "all", include_cursor: bool = True) ->
             if not mem_dc:
                 raise ctypes.WinError()
 
-            bitmap = gdi32.CreateCompatibleBitmap(screen_dc, width, height)
+            bitmap = gdi32.CreateCompatibleBitmap(screen_dc, capture_width, capture_height)
             if not bitmap:
                 raise ctypes.WinError()
 
@@ -2351,12 +2378,39 @@ def capture_screen_jpeg(monitor_id: str = "all", include_cursor: bool = True) ->
             if not previous:
                 raise ctypes.WinError()
 
-            if not gdi32.BitBlt(mem_dc, 0, 0, width, height, screen_dc, left, top, 0x00CC0020 | 0x40000000):
+            if capture_width == width and capture_height == height:
+                copied = gdi32.BitBlt(
+                    mem_dc,
+                    0,
+                    0,
+                    width,
+                    height,
+                    screen_dc,
+                    left,
+                    top,
+                    0x00CC0020 | 0x40000000,
+                )
+            else:
+                gdi32.SetStretchBltMode(mem_dc, 4)  # HALFTONE
+                copied = gdi32.StretchBlt(
+                    mem_dc,
+                    0,
+                    0,
+                    capture_width,
+                    capture_height,
+                    screen_dc,
+                    left,
+                    top,
+                    width,
+                    height,
+                    0x00CC0020 | 0x40000000,
+                )
+            if not copied:
                 raise ctypes.WinError()
             if include_cursor:
                 draw_desktop_cursor(mem_dc, left, top)
 
-            return encode_hbitmap_jpeg(bitmap)
+            return encode_hbitmap_jpeg(bitmap, jpeg_quality)
         finally:
             if previous and mem_dc:
                 gdi32.SelectObject(mem_dc, previous)
@@ -2367,9 +2421,24 @@ def capture_screen_jpeg(monitor_id: str = "all", include_cursor: bool = True) ->
             user32.ReleaseDC(None, screen_dc)
 
 
-def capture_screen_image(monitor_id: str = "all", include_cursor: bool = True) -> tuple[bytes, str]:
+def capture_screen_image(
+    monitor_id: str = "all",
+    include_cursor: bool = True,
+    jpeg_quality: int = JPEG_QUALITY,
+    max_width: int | None = None,
+    max_height: int | None = None,
+) -> tuple[bytes, str]:
     try:
-        return capture_screen_jpeg(monitor_id, include_cursor), "image/jpeg"
+        return (
+            capture_screen_jpeg(
+                monitor_id,
+                include_cursor,
+                jpeg_quality,
+                max_width,
+                max_height,
+            ),
+            "image/jpeg",
+        )
     except Exception:
         return capture_screen_bmp(monitor_id, include_cursor), "image/bmp"
 
@@ -2377,13 +2446,30 @@ def capture_screen_image(monitor_id: str = "all", include_cursor: bool = True) -
 def capture_low_latency_screen(
     monitor_id: str = "all",
     fps_limit: int = LOW_LATENCY_STREAM_FPS,
+    quality: str = "clear",
 ) -> tuple[bytes, str, int, int]:
     try:
-        return LOW_LATENCY_CAPTURE.capture(monitor_id, fps_limit)
+        max_width, max_height, jpeg_quality, _ = mjpeg_quality_profile(quality)
+        data = capture_screen_jpeg(
+            monitor_id,
+            False,
+            jpeg_quality,
+            max_width,
+            max_height,
+        )
+        _, _, source_width, source_height = screen_rect(monitor_id)
+        return data, "image/jpeg", source_width, source_height
     except ValueError:
         raise
     except Exception:
-        data, content_type = capture_screen_image(monitor_id, False)
+        max_width, max_height, jpeg_quality, _ = mjpeg_quality_profile(quality)
+        data, content_type = capture_screen_image(
+            monitor_id,
+            False,
+            jpeg_quality,
+            max_width,
+            max_height,
+        )
         _, _, width, height = screen_rect(monitor_id)
         return data, content_type, width, height
 
@@ -2667,7 +2753,7 @@ def secure_desktop_active() -> bool:
 
 
 def native_video_requires_compatibility() -> bool:
-    """Use MJPEG only for a confirmed lock screen or confirmed secure desktop."""
+    """Report whether the retained native-video component would need secure compatibility."""
     desktop_name = input_desktop_name()
     return current_session_locked() or (
         desktop_name is not None and desktop_name.casefold() != "default"
@@ -2845,10 +2931,15 @@ def secure_helper_available() -> bool:
         return False
 
 
-def capture_secure_desktop(monitor_id: str = "all", include_cursor: bool = True) -> tuple[bytes, str]:
+def capture_secure_desktop(
+    monitor_id: str = "all",
+    include_cursor: bool = True,
+    quality: str = "clear",
+) -> tuple[bytes, str]:
     cursor_value = "1" if include_cursor else "0"
     return secure_helper_request(
         f"/secure/screen?monitor={quote(monitor_id, safe='')}&cursor={cursor_value}"
+        f"&quality={quote(quality, safe='')}"
     )
 
 
@@ -3355,7 +3446,17 @@ class SecureDesktopHandler(BaseHTTPRequestHandler):
             query = parse_qs(parsed.query)
             monitor_id = query.get("monitor", ["all"])[0]
             include_cursor = query.get("cursor", ["1"])[0] != "0"
-            data, content_type = capture_screen_image(monitor_id, include_cursor)
+            quality = query.get("quality", ["clear"])[0]
+            if quality not in CONTROL_STREAM_QUALITY_OPTIONS:
+                raise ValueError("invalid video quality profile")
+            max_width, max_height, jpeg_quality, _ = mjpeg_quality_profile(quality)
+            data, content_type = capture_screen_image(
+                monitor_id,
+                include_cursor,
+                jpeg_quality,
+                max_width,
+                max_height,
+            )
         except Exception as exc:
             json_response(self, HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)}, False)
             return
@@ -4240,12 +4341,9 @@ class RemoteHandler(BaseHTTPRequestHandler):
         if fps_limit not in CONTROL_STREAM_FPS_OPTIONS:
             json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": "画面帧率上限无效"})
             return
-        if not native_video_requires_compatibility():
-            json_response(
-                self,
-                HTTPStatus.CONFLICT,
-                {"ok": False, "error": "MJPEG 仅用于锁屏与安全桌面"},
-            )
+        quality = query.get("quality", ["clear"])[0]
+        if quality not in CONTROL_STREAM_QUALITY_OPTIONS:
+            json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": "画质档位无效"})
             return
         try:
             _, _, source_width, source_height = screen_rect(monitor_id)
@@ -4266,6 +4364,8 @@ class RemoteHandler(BaseHTTPRequestHandler):
         self.send_header("X-Remote-Height", str(source_height))
         self.send_header("X-Remote-FPS", str(fps_limit))
         self.send_header("X-Remote-FPS-Limit", str(fps_limit))
+        self.send_header("X-Remote-Quality", quality)
+        self.send_header("X-LAN-Video-Transport", MJPEG_VIDEO_CAPABILITY)
         send_common_headers(self)
         self.end_headers()
         self.wfile.flush()
@@ -4275,23 +4375,31 @@ class RemoteHandler(BaseHTTPRequestHandler):
         frame_number = 0
         try:
             while True:
-                if not native_video_requires_compatibility():
-                    return
                 if frame_number and frame_number % fps_limit == 0:
                     if self.server.state.authenticate(supplied_token, self.client_address[0]) is None:
                         return
                 if secure_desktop_active():
                     if not self.server.state.settings.values["secure_desktop_enabled"]:
                         return
-                    data, content_type = capture_secure_desktop(monitor_id, include_cursor)
+                    data, content_type = capture_secure_desktop(
+                        monitor_id,
+                        include_cursor,
+                        quality,
+                    )
                     _, _, source_width, source_height = screen_rect(monitor_id)
                 elif include_cursor:
-                    data, content_type = capture_screen_image(monitor_id, True)
+                    _, _, jpeg_quality, _ = mjpeg_quality_profile(quality)
+                    data, content_type = capture_screen_image(
+                        monitor_id,
+                        True,
+                        jpeg_quality,
+                    )
                     _, _, source_width, source_height = screen_rect(monitor_id)
                 else:
                     data, content_type, source_width, source_height = capture_low_latency_screen(
                         monitor_id,
                         fps_limit,
+                        quality,
                     )
 
                 part_header = (
@@ -4534,8 +4642,7 @@ class RemoteHandler(BaseHTTPRequestHandler):
                     pass
             ui_state = session_ui_state(session_locked, desktop_name, foreground_process)
             # A transient OpenInputDesktop failure is unknown, not proof that the
-            # session entered the secure desktop. Treating unknown as secure made
-            # healthy H.264 sessions immediately fall back to MJPEG.
+            # session entered the secure desktop. Only report a confirmed transition.
             secure_active = desktop_name is not None and desktop_name.casefold() != "default"
             json_response(
                 self,

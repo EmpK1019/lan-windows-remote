@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure the lock-screen DXGI/JPEG compatibility stream at the 33 FPS floor."""
+"""Measure the quality-first MJPEG desktop stream and cursor cadence."""
 
 from __future__ import annotations
 
@@ -66,14 +66,17 @@ def measure_cursor_stream(port: int, token: str, arrivals: list[float], errors: 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--fps", type=int, choices=(30, 60, 120), default=60)
-    parser.add_argument("--minimum-fps", type=float, default=33)
+    parser.add_argument("--quality", choices=("clear", "balanced", "smooth"), default="clear")
+    parser.add_argument(
+        "--minimum-fps",
+        type=float,
+        default=5,
+        help="Liveness floor for the quality-first stream; selected FPS remains an upper limit.",
+    )
     args = parser.parse_args()
     max_p95_frame_interval_ms = 1000 / args.minimum_fps
     lan_remote.set_dpi_awareness()
     lan_remote.configure_win32_signatures()
-    # MJPEG is a secure-desktop compatibility transport in production. Exercise
-    # that path explicitly instead of allowing a normal desktop to request it.
-    lan_remote.native_video_requires_compatibility = lambda: True
     server = start_embedded_controller()
     token = server.state.create_session_token({"auth_method": "temporary"})
     cursor_arrivals: list[float] = []
@@ -91,7 +94,8 @@ def main() -> int:
         connection.sendall(
             (
                 "GET /screen-stream?monitor=all&cursor=0&token="
-                f"{token}&fps={args.fps} HTTP/1.1\r\nHost: 127.0.0.1:{server.server_port}\r\n"
+                f"{token}&fps={args.fps}&quality={args.quality} HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{server.server_port}\r\n"
                 "Connection: close\r\n\r\n"
             ).encode("ascii")
         )
@@ -102,6 +106,10 @@ def main() -> int:
             raise RuntimeError(f"unexpected stream type: {headers.get('content-type')}")
         if headers.get("x-remote-fps-limit") != str(args.fps):
             raise RuntimeError(f"unexpected FPS ceiling: {headers.get('x-remote-fps-limit')}")
+        if headers.get("x-remote-quality") != args.quality:
+            raise RuntimeError(f"unexpected quality profile: {headers.get('x-remote-quality')}")
+        if headers.get("x-lan-video-transport") != "mjpeg_v1":
+            raise RuntimeError(f"unexpected video transport: {headers.get('x-lan-video-transport')}")
 
         arrivals: list[float] = []
         sizes: list[int] = []
@@ -155,7 +163,7 @@ def main() -> int:
             )
         print(
             "LOW_LATENCY_SCREEN_STREAM_OK "
-            f"limit={args.fps} "
+            f"limit={args.fps} quality={args.quality} "
             f"frames={len(arrivals)} median_fps={1000 / median_interval:.1f} "
             f"p95_fps={1000 / p95_interval:.1f} "
             f"cursor_median_hz={1000 / cursor_median_interval:.1f} "
