@@ -60,7 +60,7 @@ if platform.system() == "Windows":
 
 
 APP_NAME = "Windows LAN Remote"
-APP_VERSION = "1.2.4"
+APP_VERSION = "1.2.5"
 GITHUB_REPOSITORY = "EmpK1019/lan-windows-remote"
 GITHUB_LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPOSITORY}/releases/latest"
 DEFAULT_PORT = 8765
@@ -508,6 +508,7 @@ class SettingsStore:
         "discovery_enabled": True,
         "frame_delay_ms": 80,
         "control_fps_limit": 60,
+        "control_quality": "clear",
         "remember_codes": True,
         "launch_at_login": False,
         "start_maximized": False,
@@ -576,6 +577,12 @@ class SettingsStore:
         except (TypeError, ValueError):
             control_fps_limit = int(self.DEFAULTS["control_fps_limit"])
         self.values["control_fps_limit"] = control_fps_limit if control_fps_limit in {30, 60, 120} else 60
+        control_quality = self.values.get("control_quality")
+        self.values["control_quality"] = (
+            control_quality
+            if control_quality in CONTROL_STREAM_QUALITY_OPTIONS
+            else "clear"
+        )
         for key in ("permanent_password_salt", "permanent_password_hash"):
             if not isinstance(self.values.get(key), str):
                 self.values[key] = ""
@@ -643,6 +650,7 @@ class SettingsStore:
             "discovery_enabled": bool(self.values["discovery_enabled"]),
             "frame_delay_ms": int(self.values["frame_delay_ms"]),
             "control_fps_limit": int(self.values["control_fps_limit"]),
+            "control_quality": str(self.values["control_quality"]),
             "remember_codes": bool(self.values["remember_codes"]),
             "launch_at_login": startup_enabled(),
             "start_maximized": bool(self.values["start_maximized"]),
@@ -1657,6 +1665,7 @@ ENCODER_PARAMETER_VALUE_TYPE_LONG = 4
 LOW_LATENCY_CAPTURE_FPS = 120
 LOW_LATENCY_STREAM_FPS = 60
 CONTROL_STREAM_FPS_OPTIONS = frozenset({30, 60, 120})
+CONTROL_STREAM_QUALITY_OPTIONS = frozenset({"clear", "balanced", "smooth"})
 LOW_LATENCY_MAX_WIDTH = 1920
 LOW_LATENCY_MAX_HEIGHT = 1080
 HIGH_FPS_MAX_WIDTH = 1024
@@ -4020,6 +4029,10 @@ class RemoteHandler(BaseHTTPRequestHandler):
         if fps_limit not in CONTROL_STREAM_FPS_OPTIONS:
             json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid video FPS ceiling"})
             return
+        quality = query.get("quality", ["clear"])[0]
+        if quality not in CONTROL_STREAM_QUALITY_OPTIONS:
+            json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid video quality profile"})
+            return
         try:
             screen_rect(monitor_id)
         except ValueError as exc:
@@ -4048,6 +4061,8 @@ class RemoteHandler(BaseHTTPRequestHandler):
                 monitor_id,
                 "--fps",
                 str(fps_limit),
+                "--quality",
+                quality,
                 "--generation",
                 str(generation),
             ]
@@ -4225,6 +4240,13 @@ class RemoteHandler(BaseHTTPRequestHandler):
         if fps_limit not in CONTROL_STREAM_FPS_OPTIONS:
             json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": "画面帧率上限无效"})
             return
+        if not native_video_requires_compatibility():
+            json_response(
+                self,
+                HTTPStatus.CONFLICT,
+                {"ok": False, "error": "MJPEG 仅用于锁屏与安全桌面"},
+            )
+            return
         try:
             _, _, source_width, source_height = screen_rect(monitor_id)
         except ValueError as exc:
@@ -4253,6 +4275,8 @@ class RemoteHandler(BaseHTTPRequestHandler):
         frame_number = 0
         try:
             while True:
+                if not native_video_requires_compatibility():
+                    return
                 if frame_number and frame_number % fps_limit == 0:
                     if self.server.state.authenticate(supplied_token, self.client_address[0]) is None:
                         return
@@ -5260,6 +5284,15 @@ class RemoteHandler(BaseHTTPRequestHandler):
                 allow_cross_origin=False,
             )
             return
+        control_quality = payload.get("control_quality", values["control_quality"])
+        if control_quality not in CONTROL_STREAM_QUALITY_OPTIONS:
+            json_response(
+                self,
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "远程画质档位无效"},
+                allow_cross_origin=False,
+            )
+            return
 
         boolean_keys = {
             "view_only",
@@ -5331,6 +5364,7 @@ class RemoteHandler(BaseHTTPRequestHandler):
             values["view_only"] = state.view_only
             values["frame_delay_ms"] = frame_delay
             values["control_fps_limit"] = control_fps_limit
+            values["control_quality"] = control_quality
             for key in boolean_keys - {"view_only", "launch_at_login"}:
                 if key in payload:
                     values[key] = payload[key]

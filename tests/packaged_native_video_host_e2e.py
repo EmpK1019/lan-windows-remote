@@ -126,6 +126,7 @@ def main() -> int:
                     "token": "TEST-TEMP-CODE",
                     "monitor": "all",
                     "fps_limit": 60,
+                    "quality": "clear",
                     "scale_mode": "fill",
                     "surface_left": 40,
                     "surface_top": 80,
@@ -164,7 +165,7 @@ async function startNativeHostTest() {{
     ) {{
       await window.pywebview.api.set_native_overlay_state({{
         visible:true, collapsed:false, unlock_visible:false, view_only:false,
-        fps:60, scale_mode:'fill', keyboard:true, clipboard:true, fullscreen:false,
+        fps:60, quality:'clear', scale_mode:'fill', keyboard:true, clipboard:true, fullscreen:false,
         status_error:false, monitors:[{{id:'all',label:'全部显示器'}}]
       }});
       await fetch('/result', {{

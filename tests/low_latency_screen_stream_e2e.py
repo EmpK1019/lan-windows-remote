@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure the real DXGI/JPEG/HTTP stream and enforce the 33 FPS floor."""
+"""Measure the lock-screen DXGI/JPEG compatibility stream at the 33 FPS floor."""
 
 from __future__ import annotations
 
@@ -71,6 +71,9 @@ def main() -> int:
     max_p95_frame_interval_ms = 1000 / args.minimum_fps
     lan_remote.set_dpi_awareness()
     lan_remote.configure_win32_signatures()
+    # MJPEG is a secure-desktop compatibility transport in production. Exercise
+    # that path explicitly instead of allowing a normal desktop to request it.
+    lan_remote.native_video_requires_compatibility = lambda: True
     server = start_embedded_controller()
     token = server.state.create_session_token({"auth_method": "temporary"})
     cursor_arrivals: list[float] = []

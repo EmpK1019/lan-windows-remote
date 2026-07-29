@@ -103,6 +103,8 @@ std::uint64_t MonotonicMicroseconds() {
 struct Options {
     std::wstring monitor = L"all";
     std::uint16_t fps = 60;
+    lanremote::video::VideoQualityMode quality = lanremote::video::VideoQualityMode::Clear;
+    std::string quality_name = "clear";
     std::uint32_t generation = 1;
     bool test_pattern = false;
 };
@@ -115,6 +117,20 @@ Options ParseOptions(const int argc, wchar_t** argv) {
             result.monitor = argv[++index];
         } else if (argument == L"--fps" && index + 1 < argc) {
             result.fps = static_cast<std::uint16_t>(_wtoi(argv[++index]));
+        } else if (argument == L"--quality" && index + 1 < argc) {
+            const std::wstring quality = argv[++index];
+            if (quality == L"clear") {
+                result.quality = lanremote::video::VideoQualityMode::Clear;
+                result.quality_name = "clear";
+            } else if (quality == L"balanced") {
+                result.quality = lanremote::video::VideoQualityMode::Balanced;
+                result.quality_name = "balanced";
+            } else if (quality == L"smooth") {
+                result.quality = lanremote::video::VideoQualityMode::Smooth;
+                result.quality_name = "smooth";
+            } else {
+                throw std::runtime_error("--quality must be clear, balanced, or smooth");
+            }
         } else if (argument == L"--generation" && index + 1 < argc) {
             wchar_t* end = nullptr;
             const unsigned long value = wcstoul(argv[++index], &end, 10);
@@ -620,8 +636,9 @@ struct EncodedSize {
 };
 
 EncodedSize SelectEncodedSize(
-    const UINT source_width, const UINT source_height, const UINT fps) {
-    const auto profile = lanremote::video::QualityProfileForFps(fps);
+    const UINT source_width, const UINT source_height,
+    const lanremote::video::VideoQualityMode quality) {
+    const auto profile = lanremote::video::QualityProfileForMode(quality);
     const double scale = (std::min)(
         1.0,
         (std::min)(
@@ -992,8 +1009,9 @@ class MfH264Encoder {
 public:
     MfH264Encoder(
         const UINT width, const UINT height, const UINT fps, const UINT32 bitrate,
+        const lanremote::video::VideoQualityMode quality,
         ID3D11Device* d3d_device, const bool force_software = false)
-        : width_(width), height_(height), fps_(fps), bitrate_(bitrate) {
+        : width_(width), height_(height), fps_(fps), bitrate_(bitrate), quality_(quality) {
         if (!force_software &&
             CreateTransform(MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER)) {
             // Preferred path selected.
@@ -1181,7 +1199,7 @@ private:
                 static_cast<UINT32>(eAVScenarioInfo_DisplayRemoting)) ||
             display_remoting_hint_;
         const UINT32 requested_quality_vs_speed =
-            lanremote::video::EncoderQualityVsSpeedForFps(fps_);
+            lanremote::video::EncoderQualityVsSpeedForQuality(quality_);
         if (SetCodecUInt32(
                 codec_.Get(), CODECAPI_AVEncCommonQualityVsSpeed,
                 requested_quality_vs_speed)) {
@@ -1323,6 +1341,7 @@ private:
     UINT height_;
     UINT fps_;
     UINT32 bitrate_;
+    lanremote::video::VideoQualityMode quality_;
     DWORD input_stream_ = 0;
     DWORD output_stream_ = 0;
     bool hardware_ = false;
@@ -1342,18 +1361,50 @@ private:
     std::deque<std::uint64_t> input_timestamps_us_;
 };
 
-UINT32 BitrateForFps(const UINT fps) {
-    return lanremote::video::DefaultBitrateForFps(fps);
+UINT32 BitrateForQuality(const lanremote::video::VideoQualityMode quality) {
+    return lanremote::video::DefaultBitrateForQuality(quality);
 }
 
 std::atomic<bool> force_keyframe{true};
 std::atomic<UINT> adaptive_fps_limit{120};
 std::atomic<UINT32> adaptive_bitrate{8'000'000};
 
+enum class AdaptiveReason : UINT {
+    None,
+    EncoderCapacity,
+    ReceiverCapacity,
+    DecoderPressure,
+    EncoderPressure,
+    SendCongestion,
+};
+
+std::atomic<AdaptiveReason> adaptive_reason{AdaptiveReason::None};
+
+const char* AdaptiveReasonName(const AdaptiveReason reason) {
+    switch (reason) {
+        case AdaptiveReason::EncoderCapacity: return "encoder_capacity";
+        case AdaptiveReason::ReceiverCapacity: return "receiver_capacity";
+        case AdaptiveReason::DecoderPressure: return "decoder_pressure";
+        case AdaptiveReason::EncoderPressure: return "encoder_pressure";
+        case AdaptiveReason::SendCongestion: return "send_congestion";
+        default: return "none";
+    }
+}
+
+void ReduceAdaptiveFps(const UINT requested_fps, const AdaptiveReason reason) {
+    const UINT target = (std::max)(
+        lanremote::video::kMinimumAdaptiveFps, requested_fps);
+    UINT current = adaptive_fps_limit.load();
+    while (target < current) {
+        if (adaptive_fps_limit.compare_exchange_weak(current, target)) {
+            adaptive_reason = reason;
+            return;
+        }
+    }
+}
+
 void ReadControlMessages(const UINT configured_fps, const UINT32 configured_bitrate) {
     const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
-    UINT receiver_capacity = configured_fps;
-    UINT target_fps = configured_fps;
     UINT low_decode_reports = 0;
     Message message;
     std::string error;
@@ -1364,30 +1415,33 @@ void ReadControlMessages(const UINT configured_fps, const UINT32 configured_bitr
             const std::string json(message.payload.begin(), message.payload.end());
             const double capacity = JsonNumber(json, "render_capacity_fps");
             const double decode_fps = JsonNumber(json, "decode_fps");
-            if (capacity >= 24.0) {
-                receiver_capacity = static_cast<UINT>((std::clamp)(
-                    capacity, 24.0, static_cast<double>(configured_fps)));
-                target_fps = (std::min)(target_fps, receiver_capacity);
+            if (capacity >= lanremote::video::kMinimumAdaptiveFps) {
+                const UINT receiver_capacity = static_cast<UINT>((std::clamp)(
+                    capacity,
+                    static_cast<double>(lanremote::video::kMinimumAdaptiveFps),
+                    static_cast<double>(configured_fps)));
+                ReduceAdaptiveFps(receiver_capacity, AdaptiveReason::ReceiverCapacity);
             }
             // Render FPS may legitimately be below the selected ceiling when
             // the display refresh is lower. Decode FPS is the transport
             // backpressure signal; use wide hysteresis so ordinary sampling
             // jitter cannot ratchet the stream downward.
-            if (decode_fps >= 24.0 && decode_fps < target_fps * 0.80) {
+            const UINT current_fps = adaptive_fps_limit.load();
+            if (decode_fps >= lanremote::video::kMinimumAdaptiveFps &&
+                decode_fps < current_fps * 0.80) {
                 if (++low_decode_reports >= 2) {
-                    target_fps = static_cast<UINT>((std::clamp)(
-                        decode_fps * 1.05, 24.0, static_cast<double>(receiver_capacity)));
+                    const UINT target_fps = static_cast<UINT>((std::clamp)(
+                        decode_fps * 1.05,
+                        static_cast<double>(lanremote::video::kMinimumAdaptiveFps),
+                        static_cast<double>(current_fps)));
+                    ReduceAdaptiveFps(target_fps, AdaptiveReason::DecoderPressure);
                     low_decode_reports = 0;
                 }
-            } else if (decode_fps >= target_fps * 0.95 && target_fps < receiver_capacity) {
-                low_decode_reports = 0;
-                target_fps = (std::min)(receiver_capacity, target_fps + 5);
             } else {
                 low_decode_reports = 0;
             }
-            adaptive_fps_limit = target_fps;
             adaptive_bitrate = lanremote::video::AdaptiveBitrateForFps(
-                configured_bitrate, configured_fps, target_fps);
+                configured_bitrate, configured_fps, adaptive_fps_limit.load());
         }
     }
 }
@@ -1405,8 +1459,8 @@ int Run(const Options& options) {
 
     DesktopCapture capture(options.monitor);
     const EncodedSize encoded = SelectEncodedSize(
-        capture.width(), capture.height(), options.fps);
-    const UINT32 bitrate = BitrateForFps(options.fps);
+        capture.width(), capture.height(), options.quality);
+    const UINT32 bitrate = BitrateForQuality(options.quality);
     std::unique_ptr<GpuFrameConverter> gpu_converter;
     try {
         gpu_converter = std::make_unique<GpuFrameConverter>(
@@ -1421,14 +1475,15 @@ int Run(const Options& options) {
     std::unique_ptr<MfH264Encoder> encoder;
     double hardware_benchmark_fps = 0.0;
     double software_benchmark_fps = 0.0;
-    std::string encoder_selection = force_software ? "forced_software" : "hardware_preferred";
+    std::string encoder_selection = force_software ? "forced_software" : "quality_first_hardware";
     const auto create_encoder = [&](const bool software) {
         return std::make_unique<MfH264Encoder>(
             encoded.width, encoded.height, options.fps, bitrate,
+            options.quality,
             gpu_converter ? gpu_converter->device() : nullptr, software);
     };
     const auto benchmark_encoder = [&](MfH264Encoder* candidate) {
-        constexpr int sample_count = 24;
+        constexpr int sample_count = 8;
         const auto started = std::chrono::steady_clock::now();
         for (int index = 0; index < sample_count; ++index) {
             if (gpu_converter) {
@@ -1448,27 +1503,30 @@ int Run(const Options& options) {
         encoder = create_encoder(true);
     } else {
         encoder = create_encoder(false);
-        if (options.fps >= 120 && encoder->hardware() && gpu_converter) {
-            hardware_benchmark_fps = benchmark_encoder(encoder.get());
-            if (hardware_benchmark_fps < 110.0) {
-                try {
-                    auto software = create_encoder(true);
-                    software_benchmark_fps = benchmark_encoder(software.get());
-                    if (software_benchmark_fps >= 90.0 &&
-                        software_benchmark_fps > hardware_benchmark_fps * 1.05) {
-                        encoder = std::move(software);
-                        encoder_selection = "adaptive_software_for_120fps";
-                    }
-                } catch (const std::exception& error) {
-                    std::cerr << "software_encoder_benchmark_failed=" << error.what() << std::endl;
-                }
-            }
-            encoder = create_encoder(
-                encoder_selection == "adaptive_software_for_120fps");
-        }
+        if (!encoder->hardware()) encoder_selection = "software_fallback";
+    }
+    double selected_benchmark_fps = 0.0;
+    if (gpu_converter) {
+        selected_benchmark_fps = benchmark_encoder(encoder.get());
+        if (encoder->hardware()) hardware_benchmark_fps = selected_benchmark_fps;
+        else software_benchmark_fps = selected_benchmark_fps;
+        // Benchmark samples are never exposed to the client. Recreate the
+        // transform so the real stream starts from a clean keyframe.
+        encoder = create_encoder(!encoder->hardware());
     }
     force_keyframe = true;
-    adaptive_fps_limit = options.fps;
+    UINT initial_fps_limit = options.fps;
+    if (selected_benchmark_fps > 0.0 &&
+        selected_benchmark_fps < options.fps * 0.90) {
+        initial_fps_limit = static_cast<UINT>((std::clamp)(
+            selected_benchmark_fps * 0.95,
+            static_cast<double>(lanremote::video::kMinimumAdaptiveFps),
+            static_cast<double>(options.fps)));
+    }
+    adaptive_fps_limit = initial_fps_limit;
+    adaptive_reason = initial_fps_limit < options.fps
+        ? AdaptiveReason::EncoderCapacity
+        : AdaptiveReason::None;
     adaptive_bitrate = bitrate;
     ProtocolWriter writer(GetStdHandle(STD_OUTPUT_HANDLE));
     std::thread control_thread(ReadControlMessages, options.fps, bitrate);
@@ -1482,6 +1540,8 @@ int Run(const Options& options) {
            << ",\"coordinate_width\":" << capture.width()
            << ",\"coordinate_height\":" << capture.height()
            << ",\"fps_limit\":" << options.fps
+           << ",\"initial_adaptive_fps\":" << initial_fps_limit
+           << ",\"quality\":\"" << options.quality_name << "\""
            << ",\"bitrate\":" << bitrate
            << ",\"encoder\":\"" << JsonEscape(encoder->name()) << "\""
            << ",\"hardware\":" << (encoder->hardware() ? "true" : "false")
@@ -1600,7 +1660,9 @@ int Run(const Options& options) {
     };
     const auto current_frame_interval = [] {
         return std::chrono::microseconds(
-            1'000'000 / (std::max)(24U, adaptive_fps_limit.load()));
+            1'000'000 / (std::max)(
+                lanremote::video::kMinimumAdaptiveFps,
+                adaptive_fps_limit.load()));
     };
     const bool threaded_capture = !capture.gpu_capture_available() || !encoder->hardware();
     std::thread capture_thread;
@@ -1729,7 +1791,7 @@ int Run(const Options& options) {
                     const UINT congested_fps = (std::max)(
                         lanremote::video::kMinimumAdaptiveFps,
                         adaptive_fps_limit.load() * 4 / 5);
-                    adaptive_fps_limit = congested_fps;
+                    ReduceAdaptiveFps(congested_fps, AdaptiveReason::SendCongestion);
                     adaptive_bitrate = lanremote::video::AdaptiveBitrateForFps(
                         bitrate, options.fps, congested_fps);
                 }
@@ -1752,6 +1814,14 @@ int Run(const Options& options) {
                     ? encode_microseconds / diagnostic_submitted / 1000.0 : 0.0;
                 const double output_age_ms = output_age_samples
                     ? output_age_microseconds / output_age_samples / 1000.0 : 0.0;
+                const double processing_ms = conversion_ms + encoder_ms;
+                if (diagnostic_submitted >= 4 && processing_ms > 0.0) {
+                    const UINT sustainable_fps = static_cast<UINT>((std::clamp)(
+                        850.0 / processing_ms,
+                        static_cast<double>(lanremote::video::kMinimumAdaptiveFps),
+                        static_cast<double>(options.fps)));
+                    ReduceAdaptiveFps(sustainable_fps, AdaptiveReason::EncoderPressure);
+                }
                 std::cerr << "capture=" << current_captured
                           << " submitted=" << submitted_frames
                           << " encoded=" << sequence
@@ -1775,6 +1845,9 @@ int Run(const Options& options) {
                             << ",\"encode_ms\":" << encoder_ms
                             << ",\"output_age_ms\":" << output_age_ms
                             << ",\"adaptive_fps\":" << adaptive_fps_limit.load()
+                            << ",\"adaptive_reason\":\""
+                            << AdaptiveReasonName(adaptive_reason.load()) << "\""
+                            << ",\"quality\":\"" << options.quality_name << "\""
                             << ",\"bitrate\":" << active_bitrate
                             << ",\"capture_dropped\":" << frame_exchange.dropped()
                             << ",\"send_dropped\":" << writer.dropped()

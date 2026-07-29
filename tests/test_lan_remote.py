@@ -448,7 +448,7 @@ class CoreFunctionTests(unittest.TestCase):
         self.assertIn("LANRemoteVideoSetExclusions(nativeVideoHandle, new int[0], 0);", host)
         self.assertIn("LANRemoteVideoSetScaleMode", host)
         self.assertIn('#include "VideoQualityPolicy.hpp"', encoder)
-        self.assertIn("QualityProfileForFps(fps)", encoder)
+        self.assertIn("QualityProfileForMode(quality)", encoder)
         self.assertIn("eAVEncCommonRateControlMode_LowDelayVBR", encoder)
         self.assertIn("AdaptiveBitrateForFps(", encoder)
         self.assertIn(
@@ -457,7 +457,9 @@ class CoreFunctionTests(unittest.TestCase):
         )
         self.assertIn("CODECAPI_AVScenarioInfo", encoder)
         self.assertIn("eAVScenarioInfo_DisplayRemoting", encoder)
-        self.assertIn("EncoderQualityVsSpeedForFps(fps_)", encoder)
+        self.assertIn("EncoderQualityVsSpeedForQuality(quality_)", encoder)
+        self.assertIn("ReduceAdaptiveFps", encoder)
+        self.assertNotIn("adaptive_software_for_120fps", encoder)
         self.assertIn("CODECAPI_AVEncCommonQualityVsSpeed", encoder)
         self.assertIn("CODECAPI_AVEncH264CABACEnable", encoder)
         self.assertIn("D3D11_VIDEO_USAGE_OPTIMAL_QUALITY", native)
@@ -782,14 +784,16 @@ class CoreFunctionTests(unittest.TestCase):
         self.assertIn("state.remoteFrameWidth = Number(monitor?.width) || image.naturalWidth", html)
         self.assertIn("CONTROL_STREAM_FPS_OPTIONS = new Set([30, 60, 120])", html)
         self.assertIn('id="settingControlFps"', html)
+        self.assertIn('id="settingControlQuality"', html)
         self.assertIn('id="fpsLimitMenu"', html)
+        self.assertIn('id="qualityMenu"', html)
         self.assertIn('class="remote-fps-option"', html)
-        self.assertIn("实际帧率会随网络与设备性能自动降低", html)
+        self.assertIn("设备负载过高时优先保画质并自动降低实际帧率", html)
         self.assertIn("session.fpsLimit = fpsLimit", html)
         self.assertIn('endpoint(\n        `/screen-stream?monitor=', html)
         self.assertIn("REMOTE_CURSOR_STREAM_FPS = 120", html)
         self.assertIn("REMOTE_CURSOR_RECONNECT_MS = 80", html)
-        self.assertIn("桌面控制与桌面观看统一使用 30 / 60 / 120 FPS 上限", html)
+        self.assertIn("30 / 60 / 120 FPS 仅为上限", html)
         self.assertNotIn('id="settingFrameDelay"', html)
         self.assertNotIn("refreshPollingScreen", html)
         self.assertNotIn('endpoint(`/screen?monitor=${encodeURIComponent(monitorId)}&cursor=1', html)
@@ -1339,6 +1343,13 @@ class HttpIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(status, 400)
 
+        status, _, _ = self.request(
+            "CONNECT",
+            "/video-stream?monitor=all&fps=60&quality=ultra",
+            headers={"X-Remote-Token": "TEST-TEMP-CODE", "X-LAN-Video-Protocol": "1"},
+        )
+        self.assertEqual(status, 400)
+
         with (
             patch.object(lan_remote, "screen_rect", return_value=(0, 0, 100, 80)),
             patch.object(lan_remote, "native_video_requires_compatibility", return_value=True),
@@ -1636,6 +1647,7 @@ class HttpIntegrationTests(unittest.TestCase):
         try:
             with (
                 patch.object(lan_remote, "secure_desktop_active", return_value=False),
+                patch.object(lan_remote, "native_video_requires_compatibility", return_value=True),
                 patch.object(lan_remote, "capture_low_latency_screen", capture),
             ):
                 connection.sendall(
@@ -1660,6 +1672,15 @@ class HttpIntegrationTests(unittest.TestCase):
             headers={"X-Remote-Token": "TEST-TEMP-CODE"},
         )
         self.assertEqual(status, 400)
+
+        with patch.object(lan_remote, "native_video_requires_compatibility", return_value=False):
+            status, _, data = self.request(
+                "GET",
+                "/screen-stream?monitor=all&fps=60",
+                headers={"X-Remote-Token": "TEST-TEMP-CODE"},
+            )
+        self.assertEqual(status, 409)
+        self.assertIn("锁屏", data.decode("utf-8"))
 
     def test_cursor_stream_is_persistent_authenticated_and_source_aware(self) -> None:
         cursor = {"visible": True, "x": 44, "y": 55, "width": 100, "height": 80}
@@ -1777,6 +1798,7 @@ class HttpIntegrationTests(unittest.TestCase):
                 "device_name": "Renamed",
                 "frame_delay_ms": 80,
                 "control_fps_limit": 120,
+                "control_quality": "balanced",
                 "auto_install_updates": False,
                 "close_to_tray": False,
                 "lock_remote_on_disconnect": True,
@@ -1798,6 +1820,7 @@ class HttpIntegrationTests(unittest.TestCase):
         self.assertIs(self.settings.values["close_to_tray"], False)
         self.assertIs(self.settings.values["lock_remote_on_disconnect"], True)
         self.assertEqual(self.settings.values["control_fps_limit"], 120)
+        self.assertEqual(self.settings.values["control_quality"], "balanced")
         set_startup.assert_called_once_with(False)
 
         invalid_fps = json.dumps({"device_name": "Rejected", "control_fps_limit": 144}).encode("utf-8")
@@ -1809,6 +1832,16 @@ class HttpIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(status, 400)
         self.assertEqual(self.settings.values["control_fps_limit"], 120)
+
+        invalid_quality = json.dumps({"device_name": "Rejected", "control_quality": "ultra"}).encode("utf-8")
+        status, _, _ = self.request(
+            "POST",
+            "/api/settings",
+            body=invalid_quality,
+            headers={"Origin": same_origin, "Content-Type": "application/json"},
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(self.settings.values["control_quality"], "balanced")
 
         bad_payload = json.dumps({"device_name": "Rejected"}).encode("utf-8")
         status, _, _ = self.request(

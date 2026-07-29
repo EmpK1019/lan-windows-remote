@@ -895,6 +895,26 @@
       transform: scaleX(.88);
     }
     .remote-fps-control { padding: 0; cursor: pointer; }
+    .remote-quality-control {
+      display: inline-flex;
+      flex: 0 0 44px;
+      width: 44px;
+      min-width: 44px;
+      height: 31px;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+      border: 1px solid transparent;
+      border-radius: 9px;
+      background: transparent;
+      color: #e5e8eb;
+      font-family: "PingFang SC", "Noto Sans SC", "Segoe UI Variable Text", sans-serif;
+      font-size: 13px;
+      font-weight: 400;
+      cursor: pointer;
+    }
+    .remote-quality-control:hover { border-color: rgba(255,255,255,.18); background: rgba(255,255,255,.12); box-shadow: inset 0 1px rgba(255,255,255,.08); }
+    .remote-quality-control span { pointer-events: none; }
     .remote-fps-menu {
       position: fixed;
       z-index: 36;
@@ -911,6 +931,7 @@
       -webkit-backdrop-filter: blur(10px) saturate(115%) brightness(1.03);
     }
     .remote-fps-menu.show { display: grid; gap: 2px; }
+    .remote-quality-menu { width: 70px; min-width: 70px; }
     .remote-fps-option {
       display: flex;
       height: 30px;
@@ -1437,7 +1458,8 @@
         <section class="settings-section">
           <h4 class="settings-section-title"><svg><use href="#i-eye"/></svg>远程体验</h4>
           <div class="settings-card">
-            <div class="setting-row"><div class="setting-copy"><strong>远程画面最高帧率</strong><small>桌面控制与桌面观看统一使用 30 / 60 / 120 FPS 上限；实际帧率会随网络与设备性能自动降低</small></div><select class="setting-select" id="settingControlFps" aria-label="远程画面最高帧率"><option value="30">最高 30 FPS</option><option value="60">最高 60 FPS</option><option value="120">最高 120 FPS</option></select></div>
+            <div class="setting-row"><div class="setting-copy"><strong>远程画面最高帧率</strong><small>30 / 60 / 120 FPS 仅为上限；设备负载过高时优先保画质并自动降低实际帧率</small></div><select class="setting-select" id="settingControlFps" aria-label="远程画面最高帧率"><option value="30">最高 30 FPS</option><option value="60">最高 60 FPS</option><option value="120">最高 120 FPS</option></select></div>
+            <div class="setting-row"><div class="setting-copy"><strong>远程画质</strong><small>清晰优先保留文字与细节；均衡和流畅可降低编码压力</small></div><select class="setting-select" id="settingControlQuality" aria-label="远程画质"><option value="clear">清晰</option><option value="balanced">均衡</option><option value="smooth">流畅</option></select></div>
             <div class="setting-row"><div class="setting-copy"><strong>断开远控时自动锁定远端电脑</strong></div><label class="switch"><input id="settingLockRemoteOnDisconnect" type="checkbox" aria-label="断开远控时自动锁定远端电脑"><span></span></label></div>
             <div class="setting-row"><div class="setting-copy"><strong>减少界面动效</strong></div><label class="switch"><input id="settingReduceMotion" type="checkbox" aria-label="减少界面动效"><span></span></label></div>
           </div>
@@ -1502,6 +1524,7 @@
       <span class="remote-toolbar-grip" id="remoteToolbarGrip" title="拖动工具栏"></span>
       <label class="remote-monitor-control" title="选择远端显示器"><svg><use href="#i-monitor"/></svg><select id="monitorSelect" aria-label="远端显示器"><option value="all">全部显示器</option></select></label>
       <button class="remote-fps-control" id="fpsLimitControl" type="button" title="帧率上限" aria-haspopup="listbox" aria-expanded="false"><span id="fpsLimitLabel">60 FPS</span></button>
+      <button class="remote-quality-control" id="qualityControl" type="button" title="画质" aria-haspopup="listbox" aria-expanded="false"><span id="qualityLabel">清晰</span></button>
       <button class="button" id="keyboardButton" title="键盘控制"><svg><use href="#i-keyboard"/></svg><span>键盘</span></button>
       <button class="button" id="clipboardButton" title="剪贴板同步"><svg><use href="#i-clipboard"/></svg><span>剪贴板</span></button>
       <button class="button" id="remoteFileButton" title="远程文件"><svg><use href="#i-folder"/></svg><span>远程文件</span></button>
@@ -1513,6 +1536,11 @@
       <button class="remote-fps-option" type="button" role="option" data-fps="30">30 FPS</button>
       <button class="remote-fps-option" type="button" role="option" data-fps="60">60 FPS</button>
       <button class="remote-fps-option" type="button" role="option" data-fps="120">120 FPS</button>
+    </div>
+    <div class="remote-fps-menu remote-quality-menu" id="qualityMenu" role="listbox" aria-label="当前会话画质">
+      <button class="remote-fps-option" type="button" role="option" data-quality="clear">清晰</button>
+      <button class="remote-fps-option" type="button" role="option" data-quality="balanced">均衡</button>
+      <button class="remote-fps-option" type="button" role="option" data-quality="smooth">流畅</button>
     </div>
     <div class="remote-stage" id="remoteStage" tabindex="0">
       <img id="remoteScreen" alt="远程屏幕" draggable="false">
@@ -1587,6 +1615,7 @@
       nativeVideoRestartAttempts: 0,
       nativeVideoActiveSince: 0,
       nativeVideoDiagnostics: null,
+      nativeAdaptiveWarningKey: "",
       nativeOverlaySyncRevision: 0,
       lastMoveAt: 0,
       refreshTimer: 0,
@@ -1633,7 +1662,7 @@
       settingsSaveRevision: 0,
       settingsSaveTimer: 0,
       outgoingSessions: [],
-      settings: {control_fps_limit: 60, remember_codes: true, close_to_tray: true, lock_remote_on_disconnect: false, auto_check_updates: true, auto_install_updates: true},
+      settings: {control_fps_limit: 60, control_quality: "clear", remember_codes: true, close_to_tray: true, lock_remote_on_disconnect: false, auto_check_updates: true, auto_install_updates: true},
       latestUpdate: null,
       autoUpdateStartedForVersion: ""
     };
@@ -1798,6 +1827,7 @@
       $("secureDesktopStatus").classList.toggle("warning", !state.settings.secure_desktop_available);
       $("settingRememberCodes").checked = Boolean(state.settings.remember_codes);
       $("settingControlFps").value = String(state.settings.control_fps_limit || 60);
+      $("settingControlQuality").value = normalizeControlQuality(state.settings.control_quality);
       $("settingLockRemoteOnDisconnect").checked = Boolean(state.settings.lock_remote_on_disconnect);
       $("settingReduceMotion").checked = Boolean(state.settings.reduce_motion);
       $("settingLaunchAtLogin").checked = Boolean(state.settings.launch_at_login);
@@ -1846,6 +1876,7 @@
         secure_desktop_enabled: $("settingSecureDesktop").checked,
         remember_codes: $("settingRememberCodes").checked,
         control_fps_limit: Number($("settingControlFps").value),
+        control_quality: normalizeControlQuality($("settingControlQuality").value),
         lock_remote_on_disconnect: $("settingLockRemoteOnDisconnect").checked,
         reduce_motion: $("settingReduceMotion").checked,
         launch_at_login: $("settingLaunchAtLogin").checked,
@@ -2361,6 +2392,7 @@
         lastReportedSecureDesktop: null,
         monitorId: "all",
         fpsLimit: normalizeControlFps(state.settings.control_fps_limit),
+        quality: normalizeControlQuality(state.settings.control_quality),
         scaleMode: "fill"
       };
       state.loadingFrame = false;
@@ -2368,6 +2400,7 @@
       state.remoteFrameHeight = 0;
       state.nativeVideoRestartAttempts = 0;
       state.nativeVideoActiveSince = 0;
+      state.nativeAdaptiveWarningKey = "";
       state.keyboardEnabled = false;
       state.autoUnlockChecking = false;
       state.remoteSessionLocked = false;
@@ -2385,6 +2418,9 @@
       $("fpsLimitControl").style.display = "inline-flex";
       $("fpsLimitLabel").textContent = `${state.session.fpsLimit} FPS`;
       updateFpsMenuSelection(state.session.fpsLimit);
+      $("qualityControl").style.display = "inline-flex";
+      $("qualityLabel").textContent = controlQualityLabel(state.session.quality);
+      updateQualityMenuSelection(state.session.quality);
       setRemoteScaleMode("fill", false);
       $("clipboardButton").style.display = viewOnly ? "none" : "inline-flex";
       $("remoteFileButton").style.display = viewOnly ? "none" : "inline-flex";
@@ -2448,6 +2484,7 @@
       if (state.fileTransfer) state.fileTransfer.abort();
       closeRemoteFiles(false);
       setFpsMenuVisible(false);
+      setQualityMenuVisible(false);
       state.session = null;
       state.sessionHeartbeatInFlight = false;
       state.loadingFrame = false;
@@ -2473,7 +2510,10 @@
       $("remoteSession").classList.toggle("toolbar-collapsed", collapsed);
       $("toolbarToggle").title = collapsed ? "展开工具栏" : "收起工具栏";
       $("toolbarToggle").setAttribute("aria-label", $("toolbarToggle").title);
-      if (collapsed) setFpsMenuVisible(false);
+      if (collapsed) {
+        setFpsMenuVisible(false);
+        setQualityMenuVisible(false);
+      }
       scheduleNativeInputSync(260);
       requestAnimationFrame(syncNativeVideoLayout);
       requestAnimationFrame(syncNativeOverlayState);
@@ -2487,7 +2527,8 @@
         if (
           state.toolbarPointerInside ||
           $("clipboardPopover").classList.contains("show") ||
-          $("fpsLimitMenu").classList.contains("show")
+          $("fpsLimitMenu").classList.contains("show") ||
+          $("qualityMenu").classList.contains("show")
         ) {
           scheduleToolbarCollapse(700);
           return;
@@ -2551,6 +2592,7 @@
       return $("fileModal").classList.contains("show") ||
         $("clipboardPopover").classList.contains("show") ||
         $("fpsLimitMenu").classList.contains("show") ||
+        $("qualityMenu").classList.contains("show") ||
         document.hidden;
     }
 
@@ -2564,6 +2606,7 @@
         unlock_visible: Boolean(state.remoteSessionLocked && session?.connected && !session?.viewOnly),
         view_only: Boolean(session?.viewOnly),
         fps: sessionControlFps(session),
+        quality: sessionControlQuality(session),
         scale_mode: sessionScaleMode(session),
         keyboard: Boolean(state.keyboardEnabled),
         clipboard: Boolean($("clipboardSend").checked || $("clipboardReceive").checked),
@@ -2596,6 +2639,8 @@
         $("monitorSelect").dispatchEvent(new Event("change", {bubbles: true}));
       } else if (action === "fps") {
         applyControlFps(value || "60");
+      } else if (action === "quality") {
+        applyControlQuality(value || "clear");
       } else if (action === "scale_mode") {
         setRemoteScaleMode(value);
       } else if (action === "keyboard") {
@@ -2985,6 +3030,7 @@
     }
 
     const CONTROL_STREAM_FPS_OPTIONS = new Set([30, 60, 120]);
+    const CONTROL_STREAM_QUALITY_OPTIONS = new Set(["clear", "balanced", "smooth"]);
     const REMOTE_CURSOR_STREAM_FPS = 120;
     const REMOTE_CURSOR_RECONNECT_MS = 80;
 
@@ -2995,6 +3041,20 @@
 
     function sessionControlFps(session) {
       return normalizeControlFps(session?.fpsLimit || state.settings.control_fps_limit);
+    }
+
+    function normalizeControlQuality(value) {
+      const quality = String(value || "");
+      return CONTROL_STREAM_QUALITY_OPTIONS.has(quality) ? quality : "clear";
+    }
+
+    function sessionControlQuality(session) {
+      return normalizeControlQuality(session?.quality || state.settings.control_quality);
+    }
+
+    function controlQualityLabel(value) {
+      const quality = normalizeControlQuality(value);
+      return quality === "smooth" ? "流畅" : quality === "balanced" ? "均衡" : "清晰";
     }
 
     function updateFpsMenuSelection(value) {
@@ -3019,6 +3079,28 @@
       menu.style.top = `${top}px`;
     }
 
+    function updateQualityMenuSelection(value) {
+      const selected = normalizeControlQuality(value);
+      $("qualityMenu").querySelectorAll("[data-quality]").forEach((option) => {
+        const active = option.dataset.quality === selected;
+        option.classList.toggle("active", active);
+        option.setAttribute("aria-selected", active ? "true" : "false");
+      });
+    }
+
+    function positionQualityMenu() {
+      const anchor = $("qualityControl");
+      const menu = $("qualityMenu");
+      const rect = anchor.getBoundingClientRect();
+      const width = menu.offsetWidth;
+      const height = menu.offsetHeight;
+      const left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.left + rect.width / 2 - width / 2));
+      let top = rect.bottom + 7;
+      if (top + height > window.innerHeight - 8) top = Math.max(8, rect.top - height - 7);
+      menu.style.left = `${left}px`;
+      menu.style.top = `${top}px`;
+    }
+
     function positionClipboardPopover() {
       const anchor = $("clipboardButton");
       const popover = $("clipboardPopover");
@@ -3031,6 +3113,7 @@
 
     function positionOpenToolbarPopovers() {
       if ($("fpsLimitMenu").classList.contains("show")) positionFpsMenu();
+      if ($("qualityMenu").classList.contains("show")) positionQualityMenu();
       if ($("clipboardPopover").classList.contains("show")) positionClipboardPopover();
     }
 
@@ -3046,12 +3129,32 @@
     function setFpsMenuVisible(visible) {
       const menu = $("fpsLimitMenu");
       const show = Boolean(visible && state.session?.connected);
-      if (show) $("clipboardPopover").classList.remove("show");
+      if (show) {
+        $("clipboardPopover").classList.remove("show");
+        $("qualityMenu").classList.remove("show");
+      }
       menu.classList.toggle("show", show);
       $("fpsLimitControl").setAttribute("aria-expanded", show ? "true" : "false");
       if (show) {
         updateFpsMenuSelection(sessionControlFps(state.session));
         requestAnimationFrame(positionFpsMenu);
+      }
+      scheduleNativeInputSync(20);
+      requestAnimationFrame(syncNativeOverlayState);
+    }
+
+    function setQualityMenuVisible(visible) {
+      const menu = $("qualityMenu");
+      const show = Boolean(visible && state.session?.connected);
+      if (show) {
+        $("clipboardPopover").classList.remove("show");
+        $("fpsLimitMenu").classList.remove("show");
+      }
+      menu.classList.toggle("show", show);
+      $("qualityControl").setAttribute("aria-expanded", show ? "true" : "false");
+      if (show) {
+        updateQualityMenuSelection(sessionControlQuality(state.session));
+        requestAnimationFrame(positionQualityMenu);
       }
       scheduleNativeInputSync(20);
       requestAnimationFrame(syncNativeOverlayState);
@@ -3065,10 +3168,27 @@
       updateFpsMenuSelection(fpsLimit);
       if (session.fpsLimit === fpsLimit) return;
       session.fpsLimit = fpsLimit;
+      state.nativeAdaptiveWarningKey = "";
       resetScreenStream();
       $("remoteHint").classList.remove("hidden");
       $("remoteHint").textContent = `正在切换到最高 ${fpsLimit} FPS…`;
       setRemoteStatus(`正在切换画面帧率上限 · ${fpsLimit} FPS`);
+      refreshScreen();
+    }
+
+    function applyControlQuality(value) {
+      const session = state.session;
+      if (!session?.connected) return;
+      const quality = normalizeControlQuality(value);
+      $("qualityLabel").textContent = controlQualityLabel(quality);
+      updateQualityMenuSelection(quality);
+      if (session.quality === quality) return;
+      session.quality = quality;
+      state.nativeAdaptiveWarningKey = "";
+      resetScreenStream();
+      $("remoteHint").classList.remove("hidden");
+      $("remoteHint").textContent = `正在切换到${controlQualityLabel(quality)}画质…`;
+      setRemoteStatus(`正在切换画质 · ${controlQualityLabel(quality)}`);
       refreshScreen();
     }
 
@@ -3202,7 +3322,7 @@
       queueNativeVideoCommand({enabled: false});
       window.pywebview?.api?.set_native_overlay_state?.({visible: false}).catch(() => {});
       if (!session?.connected || session !== state.session) return;
-      setRemoteStatus(`MJPEG 兼容模式 · 最高 ${sessionControlFps(session)} FPS${reason ? ` · ${reason}` : ""}`);
+      setRemoteStatus(`MJPEG 锁屏兼容模式 · ${controlQualityLabel(sessionControlQuality(session))} · 最高 ${sessionControlFps(session)} FPS${reason ? ` · ${reason}` : ""}`);
       startDesktopScreenStream(session);
       if (retryable) scheduleNativeVideoRetry(session);
     }
@@ -3291,9 +3411,22 @@
         updateRemoteCursorOverlay();
         const actualFps = Math.max(0, Number(status.actual_render_fps) || 0);
         const actualFpsText = actualFps > 0 ? ` · 实际 ${Math.round(actualFps)} FPS` : "";
+        const adaptiveFps = Math.max(0, Number(status.adaptive_fps) || 0);
+        const requestedFps = sessionControlFps(session);
+        const qualityLabel = controlQualityLabel(sessionControlQuality(session));
+        const adaptiveText = adaptiveFps > 0 && adaptiveFps < requestedFps - 2
+          ? ` · 画质优先已降至 ${Math.round(adaptiveFps)} FPS`
+          : "";
         setRemoteStatus(
-          `原生 H.264 · ${status.hardware_decode ? "硬件解码" : "软件解码"}${actualFpsText} · 最高 ${sessionControlFps(session)} FPS`
+          `原生 H.264 · ${qualityLabel} · ${status.hardware_decode ? "硬件解码" : "软件解码"}${actualFpsText}${adaptiveText} · 最高 ${requestedFps} FPS`
         );
+        if (adaptiveFps > 0 && adaptiveFps < requestedFps - 2 && Date.now() - state.nativeVideoActiveSince > 1400) {
+          const warningKey = `${Math.round(adaptiveFps)}:${String(status.adaptive_reason || "")}:${sessionControlQuality(session)}`;
+          if (warningKey !== state.nativeAdaptiveWarningKey) {
+            state.nativeAdaptiveWarningKey = warningKey;
+            showToast(`为稳定${qualityLabel}画质，已自动降至 ${Math.round(adaptiveFps)} FPS；仍不流畅可手动降低画质或帧率`);
+          }
+        }
         scheduleNativeInputSync();
         state.nativeVideoStatusTimer = setTimeout(
           () => pollNativeVideoStatus(session, revision, 0),
@@ -3355,6 +3488,7 @@
           token: session.token,
           monitor: session.monitorId || "all",
           fps_limit: sessionControlFps(session),
+          quality: sessionControlQuality(session),
           ...layout
         }));
       } catch {}
@@ -3764,7 +3898,8 @@
         visibleElementRect(document.querySelector(".remote-toolbar")),
         visibleElementRect($("remoteTitlebar")),
         $("clipboardPopover").classList.contains("show") ? visibleElementRect($("clipboardPopover")) : null,
-        $("fpsLimitMenu").classList.contains("show") ? visibleElementRect($("fpsLimitMenu")) : null
+        $("fpsLimitMenu").classList.contains("show") ? visibleElementRect($("fpsLimitMenu")) : null,
+        $("qualityMenu").classList.contains("show") ? visibleElementRect($("qualityMenu")) : null
       ].filter(Boolean);
       return {
         content_left: contentLeft,
@@ -4144,6 +4279,7 @@
       "settingSecureDesktop",
       "settingRememberCodes",
       "settingControlFps",
+      "settingControlQuality",
       "settingLockRemoteOnDisconnect",
       "settingReduceMotion",
       "settingLaunchAtLogin",
@@ -4205,15 +4341,33 @@
       applyControlFps(option.dataset.fps);
       setFpsMenuVisible(false);
     });
+    $("qualityControl").addEventListener("click", (event) => {
+      event.stopPropagation();
+      setQualityMenuVisible(!$("qualityMenu").classList.contains("show"));
+    });
+    $("qualityMenu").addEventListener("click", (event) => {
+      const option = event.target.closest("[data-quality]");
+      if (!option) return;
+      applyControlQuality(option.dataset.quality);
+      setQualityMenuVisible(false);
+    });
     document.addEventListener("pointerdown", (event) => {
-      if (!$("fpsLimitMenu").classList.contains("show")) return;
-      if (event.target.closest("#fpsLimitMenu, #fpsLimitControl")) return;
-      setFpsMenuVisible(false);
+      if ($("fpsLimitMenu").classList.contains("show") &&
+          !event.target.closest("#fpsLimitMenu, #fpsLimitControl")) {
+        setFpsMenuVisible(false);
+      }
+      if ($("qualityMenu").classList.contains("show") &&
+          !event.target.closest("#qualityMenu, #qualityControl")) {
+        setQualityMenuVisible(false);
+      }
     }, {capture: true});
     $("clipboardButton").addEventListener("click", (event) => {
       const popover = $("clipboardPopover");
       const show = !popover.classList.contains("show");
-      if (show) setFpsMenuVisible(false);
+      if (show) {
+        setFpsMenuVisible(false);
+        setQualityMenuVisible(false);
+      }
       popover.classList.toggle("show", show);
       scheduleNativeInputSync(20);
       if (show) requestAnimationFrame(positionClipboardPopover);

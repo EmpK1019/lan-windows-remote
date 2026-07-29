@@ -91,7 +91,7 @@ internal static class ControlWindowHostTests
             throw new InvalidOperationException("Remote startup members were not found.");
 
         using (Form mainWindow = (Form)constructor.Invoke(new object[] {
-            new Uri("http://127.0.0.1:8765/?v=1.2.4")
+            new Uri("http://127.0.0.1:8765/?v=1.2.5")
         }))
         using (Form remoteWindow = (Form)constructor.Invoke(new object[] {
             new Uri("http://127.0.0.1:8765/?remote=1&handoff=abcdefghijklmnop")
@@ -343,9 +343,10 @@ internal static class ControlWindowHostTests
             "ApplyUserLocation",
             BindingFlags.Instance | BindingFlags.NonPublic);
         FieldInfo fpsField = toolbarType.GetField("fps", BindingFlags.Instance | BindingFlags.NonPublic);
+        FieldInfo qualityField = toolbarType.GetField("quality", BindingFlags.Instance | BindingFlags.NonPublic);
         FieldInfo remoteLockField = toolbarType.GetField("remoteLock", BindingFlags.Instance | BindingFlags.NonPublic);
         if (constructor == null || updateState == null || positionForOwner == null ||
-            applyUserLocation == null || fpsField == null || remoteLockField == null)
+            applyUserLocation == null || fpsField == null || qualityField == null || remoteLockField == null)
             throw new InvalidOperationException("Native glass toolbar members were not found.");
         if (toolbarType.GetField("scale", BindingFlags.Instance | BindingFlags.NonPublic) != null)
             throw new InvalidOperationException("Removed scale-mode control is still present in the native toolbar.");
@@ -360,6 +361,7 @@ internal static class ControlWindowHostTests
                 { "collapsed", false },
                 { "view_only", false },
                 { "fps", 120 },
+                { "quality", "clear" },
                 { "scale_mode", "fill" },
                 { "keyboard", true },
                 { "clipboard", true },
@@ -380,10 +382,15 @@ internal static class ControlWindowHostTests
                 fpsFont.Bold ||
                 ((Control)fpsButton).Width != 58 ||
                 toolbar.Height != 43 ||
-                toolbar.Width < 260)
+                toolbar.Width < 300)
                 throw new InvalidOperationException(
                     "Native toolbar did not mirror the Web toolbar controls: fps=" +
                     fpsCaption + ", width=" + toolbar.Width.ToString());
+            object qualityButton = qualityField.GetValue(toolbar);
+            string qualityCaption = Convert.ToString(
+                qualityButton.GetType().GetProperty("Caption").GetValue(qualityButton, null));
+            if (!String.Equals(qualityCaption, "清晰", StringComparison.Ordinal))
+                throw new InvalidOperationException("Native toolbar quality control did not reflect the session profile.");
             object remoteLockButton = remoteLockField.GetValue(toolbar);
             string remoteLockIcon = Convert.ToString(
                 remoteLockButton.GetType().GetProperty("IconKind").GetValue(remoteLockButton, null));

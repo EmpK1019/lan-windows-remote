@@ -258,6 +258,8 @@ struct StreamConfiguration {
     std::string capture;
     std::string color_conversion;
     std::string encoder_selection;
+    std::string quality;
+    UINT initial_adaptive_fps = 0;
     double hardware_benchmark_fps = 0.0;
     double software_benchmark_fps = 0.0;
 };
@@ -276,6 +278,9 @@ StreamConfiguration ParseConfiguration(const Message& message) {
     result.capture = JsonString(json, "capture");
     result.color_conversion = JsonString(json, "color_conversion");
     result.encoder_selection = JsonString(json, "encoder_selection");
+    result.quality = JsonString(json, "quality");
+    result.initial_adaptive_fps = static_cast<UINT>(
+        JsonInteger(json, "initial_adaptive_fps", result.fps_limit));
     result.hardware_benchmark_fps = JsonNumber(json, "hardware_benchmark_fps");
     result.software_benchmark_fps = JsonNumber(json, "software_benchmark_fps");
     if (result.encoded_width < 2 || result.encoded_width > 8192 ||
@@ -1083,15 +1088,18 @@ public:
 
     bool Configure(
         const std::wstring& host, const UINT port, const std::wstring& token,
-        const std::wstring& monitor, const UINT fps,
+        const std::wstring& monitor, const UINT fps, const std::wstring& quality,
         const int left, const int top, const int width, const int height) {
         if (host.empty() || port == 0 || port > 65535 || token.empty() || token.size() > 512 ||
             token.find_first_of(L"\r\n") != std::wstring::npos ||
-            (fps != 30 && fps != 60 && fps != 120) || width < 1 || height < 1) return false;
+            (fps != 30 && fps != 60 && fps != 120) ||
+            (quality != L"clear" && quality != L"balanced" && quality != L"smooth") ||
+            width < 1 || height < 1) return false;
         Stop();
         host_ = host;
         token_ = token;
         monitor_ = monitor.empty() ? L"all" : monitor;
+        quality_ = quality;
         port_ = port;
         fps_ = fps;
         stop_ = false;
@@ -1107,6 +1115,8 @@ public:
             std::lock_guard<std::mutex> guard(status_lock_);
             encoder_name_.clear();
             encoder_selection_.clear();
+            quality_name_.clear();
+            adaptive_reason_.clear();
             capture_backend_.clear();
             color_conversion_.clear();
             encoder_hardware_ = false;
@@ -1228,6 +1238,8 @@ public:
                << ",\"encoder\":\"" << JsonEscape(encoder_name_) << "\""
                << ",\"hardware_encode\":" << (encoder_hardware_ ? "true" : "false")
                << ",\"encoder_selection\":\"" << JsonEscape(encoder_selection_) << "\""
+               << ",\"quality\":\"" << JsonEscape(quality_name_) << "\""
+               << ",\"adaptive_reason\":\"" << JsonEscape(adaptive_reason_) << "\""
                << ",\"capture_backend\":\"" << JsonEscape(capture_backend_) << "\""
                << ",\"color_conversion\":\"" << JsonEscape(color_conversion_) << "\""
                << ",\"hardware_benchmark_fps\":" << hardware_benchmark_fps_
@@ -1432,6 +1444,7 @@ private:
         encoder_name_ = configuration.encoder;
         encoder_hardware_ = configuration.encoder_hardware;
         encoder_selection_ = configuration.encoder_selection;
+        quality_name_ = configuration.quality;
         capture_backend_ = configuration.capture;
         color_conversion_ = configuration.color_conversion;
         hardware_benchmark_fps_ = configuration.hardware_benchmark_fps;
@@ -1452,6 +1465,7 @@ private:
         sender_encode_ms_ = JsonNumber(json, "encode_ms");
         sender_output_age_ms_ = JsonNumber(json, "output_age_ms");
         sender_adaptive_fps_ = JsonInteger(json, "adaptive_fps");
+        adaptive_reason_ = JsonString(json, "adaptive_reason");
         bitrate_ = static_cast<UINT>(JsonInteger(json, "bitrate", static_cast<int>(bitrate_)));
         sender_queue_depth_ = JsonInteger(json, "send_queue_depth");
         sender_dropped_frames_ = static_cast<std::uint64_t>(
@@ -1502,8 +1516,10 @@ private:
         const std::string host = WideToUtf8(host_);
         const std::string token = WideToUtf8(token_);
         const std::string monitor = UrlEncode(WideToUtf8(monitor_));
+        const std::string quality = UrlEncode(WideToUtf8(quality_));
         std::ostringstream request;
-        request << "CONNECT /video-stream?monitor=" << monitor << "&fps=" << fps_ << " HTTP/1.1\r\n"
+        request << "CONNECT /video-stream?monitor=" << monitor << "&fps=" << fps_
+                << "&quality=" << quality << " HTTP/1.1\r\n"
                 << "Host: " << host << ':' << port_ << "\r\n"
                 << "X-Remote-Token: " << token << "\r\n"
                 << "X-LAN-Video-Protocol: 1\r\n"
@@ -1722,6 +1738,7 @@ private:
     std::wstring host_;
     std::wstring token_;
     std::wstring monitor_;
+    std::wstring quality_ = L"clear";
     UINT port_ = 0;
     UINT fps_ = 60;
     std::atomic<bool> stop_{false};
@@ -1747,6 +1764,8 @@ private:
     std::string decoder_name_;
     std::string encoder_name_;
     std::string encoder_selection_;
+    std::string quality_name_;
+    std::string adaptive_reason_;
     std::string capture_backend_;
     std::string color_conversion_;
     bool decoder_hardware_ = false;
@@ -1802,10 +1821,25 @@ extern "C" __declspec(dllexport) int __stdcall LANRemoteVideoConfigure(
     if (!handle || !host || !token) return FALSE;
     try {
         return static_cast<VideoClient*>(handle)->Configure(
-            host, port, token, monitor ? monitor : L"all", fps,
+            host, port, token, monitor ? monitor : L"all", fps, L"clear",
             left, top, width, height) ? TRUE : FALSE;
     } catch (...) {
         SetApiError("native video configuration failed before the worker started");
+        return FALSE;
+    }
+}
+
+extern "C" __declspec(dllexport) int __stdcall LANRemoteVideoConfigureV2(
+    void* handle, const wchar_t* host, const UINT port, const wchar_t* token,
+    const wchar_t* monitor, const UINT fps, const wchar_t* quality,
+    const int left, const int top, const int width, const int height) {
+    if (!handle || !host || !token || !quality) return FALSE;
+    try {
+        return static_cast<VideoClient*>(handle)->Configure(
+            host, port, token, monitor ? monitor : L"all", fps, quality,
+            left, top, width, height) ? TRUE : FALSE;
+    } catch (...) {
+        SetApiError("native video V2 configuration failed before the worker started");
         return FALSE;
     }
 }

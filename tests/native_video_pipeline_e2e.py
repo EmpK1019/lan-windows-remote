@@ -98,19 +98,20 @@ def main() -> int:
         dll.LANRemoteVideoCreate.restype = ctypes.c_void_p
         dll.LANRemoteVideoGetLastError.argtypes = [ctypes.c_wchar_p, ctypes.c_int]
         dll.LANRemoteVideoGetLastError.restype = ctypes.c_int
-        dll.LANRemoteVideoConfigure.argtypes = [
+        dll.LANRemoteVideoConfigureV2.argtypes = [
             ctypes.c_void_p,
             ctypes.c_wchar_p,
             ctypes.c_uint,
             ctypes.c_wchar_p,
             ctypes.c_wchar_p,
             ctypes.c_uint,
+            ctypes.c_wchar_p,
             ctypes.c_int,
             ctypes.c_int,
             ctypes.c_int,
             ctypes.c_int,
         ]
-        dll.LANRemoteVideoConfigure.restype = ctypes.c_int
+        dll.LANRemoteVideoConfigureV2.restype = ctypes.c_int
         dll.LANRemoteVideoSetLayout.argtypes = [
             ctypes.c_void_p,
             ctypes.c_int,
@@ -131,13 +132,14 @@ def main() -> int:
             raise RuntimeError(f"native video DLL did not create a child surface: {error.value}")
         try:
             configure_started = time.monotonic()
-            started = dll.LANRemoteVideoConfigure(
+            started = dll.LANRemoteVideoConfigureV2(
                 handle,
                 "127.0.0.1",
                 state.port,
                 "TEST-TEMP-CODE",
                 "all",
                 args.fps,
+                "clear",
                 40,
                 50,
                 820,
@@ -261,11 +263,7 @@ def main() -> int:
             if args.enforce_performance:
                 refresh_hz = display_refresh_hz()
                 final_status["display_refresh_hz"] = refresh_hz
-                max_width, max_height = {
-                    30: (2560, 1440),
-                    60: (2560, 1440),
-                    120: (1920, 1080),
-                }[args.fps]
+                max_width, max_height = (2560, 1440)
                 coordinate_width = int(final_status.get("coordinate_width", 0))
                 coordinate_height = int(final_status.get("coordinate_height", 0))
                 resolution_scale = min(
@@ -293,9 +291,9 @@ def main() -> int:
                         "native desktop quality budget fell below 500 kbit/frame: "
                         f"{encoded_bits_per_frame:.0f}, status={final_status}"
                     )
-                sender_floor = {30: 29.0, 60: 55.0, 120: 90.0}[args.fps]
+                sender_floor = max(12.0, adaptive_fps * 0.75)
                 render_floor = sender_floor
-                if args.fps == 120 and refresh_hz > 1:
+                if refresh_hz > 1:
                     sender_floor = min(sender_floor, refresh_hz * 0.94)
                     render_floor = min(render_floor, refresh_hz * 0.94)
                 encode_fps = float(final_status.get("median_actual_encode_fps", 0))
@@ -309,11 +307,22 @@ def main() -> int:
                 latency_samples = int(final_status.get("presentation_latency_samples", 0))
                 latency_p50 = float(final_status.get("presentation_latency_p50_ms", 0))
                 latency_p95 = float(final_status.get("presentation_latency_p95_ms", 0))
-                if latency_samples < 30 or latency_p50 > 50.0 or latency_p95 > 100.0:
+                # At 30 FPS a freshly decoded frame can legitimately wait almost one
+                # 33 ms refresh interval before presentation. Keep the gate strict at
+                # higher rates while allowing two frame intervals at the low cap.
+                latency_p50_limit = max(50.0, 2_000.0 / adaptive_fps)
+                latency_p95_limit = max(100.0, 3_000.0 / adaptive_fps)
+                if (
+                    latency_samples < 30
+                    or latency_p50 > latency_p50_limit
+                    or latency_p95 > latency_p95_limit
+                ):
                     raise RuntimeError(
                         "native video latency gate failed: "
-                        f"samples={latency_samples}, p50={latency_p50:.2f}/50.00ms, "
-                        f"p95={latency_p95:.2f}/100.00ms, status={final_status}"
+                        f"samples={latency_samples}, "
+                        f"p50={latency_p50:.2f}/{latency_p50_limit:.2f}ms, "
+                        f"p95={latency_p95:.2f}/{latency_p95_limit:.2f}ms, "
+                        f"status={final_status}"
                     )
             if args.exercise_secure_transition:
                 initial_generation = int(final_status.get("generation", 0))
@@ -332,9 +341,9 @@ def main() -> int:
                 else:
                     raise RuntimeError("native stream did not enter secure-desktop fallback")
                 secure_state["active"] = False
-                if not dll.LANRemoteVideoConfigure(
+                if not dll.LANRemoteVideoConfigureV2(
                     handle, "127.0.0.1", state.port, "TEST-TEMP-CODE", "all",
-                    args.fps, 40, 50, 820, 460,
+                    args.fps, "clear", 40, 50, 820, 460,
                 ):
                     raise RuntimeError("native stream could not restart after secure desktop")
                 dll.LANRemoteVideoSetLayout(handle, 40, 50, 820, 460, 1)

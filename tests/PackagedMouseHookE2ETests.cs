@@ -50,6 +50,9 @@ internal static class PackagedMouseHookE2ETests
     private static extern bool SetForegroundWindow(IntPtr window);
 
     [DllImport("user32.dll")]
+    private static extern bool SetProcessDPIAware();
+
+    [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
 
     [DllImport("user32.dll")]
@@ -84,6 +87,7 @@ internal static class PackagedMouseHookE2ETests
     [STAThread]
     private static int Main(string[] args)
     {
+        SetProcessDPIAware();
         if (args.Length != 1)
         {
             Console.Error.WriteLine("Usage: PackagedMouseHookE2ETests.exe <ControlWindowHost.exe>");
@@ -226,8 +230,17 @@ internal static class PackagedMouseHookE2ETests
                         ForceForeground(window);
                         if (GetForegroundWindow() != window.Handle)
                             throw new InvalidOperationException("The native control window could not become foreground.");
-                        Point target = window.PointToScreen(
-                            new Point(window.ClientSize.Width / 2, window.ClientSize.Height / 2));
+                        FieldInfo sessionField = windowType.GetField(
+                            "nativeInputSession",
+                            BindingFlags.Instance | BindingFlags.NonPublic);
+                        object configuredSession = sessionField.GetValue(window);
+                        RectangleF remoteBounds = (RectangleF)configuredSession
+                            .GetType()
+                            .GetField("RemoteBounds")
+                            .GetValue(configuredSession);
+                        Point target = Point.Round(new PointF(
+                            remoteBounds.Left + remoteBounds.Width / 2,
+                            remoteBounds.Top + remoteBounds.Height / 2));
                         auditHookProc = delegate(int code, IntPtr message, IntPtr data)
                         {
                             if (code >= 0)

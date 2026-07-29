@@ -5,34 +5,36 @@
 
 namespace lanremote::video {
 
-constexpr std::uint32_t kMinimumAdaptiveFps = 24;
+constexpr std::uint32_t kMinimumAdaptiveFps = 15;
+
+enum class VideoQualityMode : std::uint8_t {
+    Clear,
+    Balanced,
+    Smooth,
+};
 
 struct VideoQualityProfile {
     std::uint32_t max_width;
     std::uint32_t max_height;
     std::uint32_t bitrate;
+    std::uint32_t quality_vs_speed;
 };
 
-// LAN Remote prioritizes desktop text legibility over conserving LAN
-// bandwidth. 30/60 FPS may retain a 2K source, while the 120 FPS ceiling
-// remains at 1080p so supported hardware can still encode it in real time.
-constexpr VideoQualityProfile QualityProfileForFps(const std::uint32_t fps) {
-    if (fps >= 120) return {1920, 1080, 80'000'000};
-    if (fps >= 60) return {2560, 1440, 80'000'000};
-    return {2560, 1440, 56'000'000};
+// Quality is independent from the selected FPS ceiling. When a device cannot
+// sustain both, the sender lowers the real FPS and preserves this resolution,
+// bitrate and encoder quality budget.
+constexpr VideoQualityProfile QualityProfileForMode(const VideoQualityMode mode) {
+    if (mode == VideoQualityMode::Smooth) return {1600, 900, 32'000'000, 58};
+    if (mode == VideoQualityMode::Balanced) return {1920, 1080, 56'000'000, 78};
+    return {2560, 1440, 80'000'000, 92};
 }
 
-constexpr std::uint32_t DefaultBitrateForFps(const std::uint32_t fps) {
-    return QualityProfileForFps(fps).bitrate;
+constexpr std::uint32_t DefaultBitrateForQuality(const VideoQualityMode mode) {
+    return QualityProfileForMode(mode).bitrate;
 }
 
-// Higher values spend more encoder time preserving desktop text and fine
-// edges. The 120 FPS tier keeps a moderate setting so encode latency remains
-// inside the frame budget, while 30/60 FPS use the available headroom.
-constexpr std::uint32_t EncoderQualityVsSpeedForFps(const std::uint32_t fps) {
-    if (fps >= 120) return 33;
-    if (fps >= 60) return 85;
-    return 92;
+constexpr std::uint32_t EncoderQualityVsSpeedForQuality(const VideoQualityMode mode) {
+    return QualityProfileForMode(mode).quality_vs_speed;
 }
 
 // The selected FPS is only a ceiling. A 60 Hz receiver can legitimately ask a

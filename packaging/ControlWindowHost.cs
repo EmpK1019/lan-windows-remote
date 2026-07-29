@@ -24,9 +24,16 @@ namespace WindowsLANRemoteControlHost
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
         private static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
 
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
         [STAThread]
         private static int Main(string[] args)
         {
+            // Low-level mouse hooks report physical screen coordinates. Keep
+            // WinForms/WebView window bounds in that same coordinate space on
+            // scaled displays so native input hit-testing remains accurate.
+            SetProcessDPIAware();
             Uri url;
             if (!TryReadUrl(args, out url))
             {
@@ -359,6 +366,7 @@ namespace WindowsLANRemoteControlHost
         private readonly GlassToolButton grip;
         private readonly GlassToolButton monitor;
         private readonly GlassToolButton fps;
+        private readonly GlassToolButton quality;
         private readonly GlassToolButton keyboard;
         private readonly GlassToolButton clipboard;
         private readonly GlassToolButton files;
@@ -405,6 +413,8 @@ namespace WindowsLANRemoteControlHost
             monitor = AddButton(GlassIcon.Monitor, String.Empty, "选择远端显示器", "monitor_menu", 30);
             fps = AddButton(GlassIcon.None, "60 FPS", "帧率上限", "fps_menu", 58);
             fps.Font = new Font("Noto Sans SC", 11.25f, FontStyle.Regular, GraphicsUnit.Point);
+            quality = AddButton(GlassIcon.None, "清晰", "画质", "quality_menu", 44);
+            quality.Font = new Font("Noto Sans SC", 9.5f, FontStyle.Regular, GraphicsUnit.Point);
             keyboard = AddButton(GlassIcon.Keyboard, String.Empty, "键盘控制", "keyboard", 30);
             clipboard = AddButton(GlassIcon.Clipboard, String.Empty, "剪贴板同步", "clipboard", 30);
             files = AddButton(GlassIcon.Folder, String.Empty, "远程文件", "files", 30);
@@ -415,7 +425,7 @@ namespace WindowsLANRemoteControlHost
             close = AddButton(GlassIcon.Close, String.Empty, "断开并关闭", "close", 32);
             collapse = AddButton(GlassIcon.Chevron, String.Empty, "展开工具栏", "toolbar_toggle", 32);
             expandedButtons.AddRange(new[] {
-                status, grip, monitor, fps, keyboard, clipboard, files, remoteLock,
+                status, grip, monitor, fps, quality, keyboard, clipboard, files, remoteLock,
                 fullscreen
             });
             minimize.Visible = false;
@@ -467,6 +477,12 @@ namespace WindowsLANRemoteControlHost
             collapsed = ReadBoolean(values, "collapsed", collapsed);
             viewOnly = ReadBoolean(values, "view_only", viewOnly);
             fps.Caption = ReadInteger(values, "fps", 60).ToString() + " FPS";
+            string qualityValue = ReadString(values, "quality");
+            quality.Caption = String.Equals(qualityValue, "smooth", StringComparison.Ordinal)
+                ? "流畅"
+                : String.Equals(qualityValue, "balanced", StringComparison.Ordinal)
+                    ? "均衡"
+                    : "清晰";
             keyboard.Active = ReadBoolean(values, "keyboard", false);
             clipboard.Active = ReadBoolean(values, "clipboard", false);
             fullscreen.Active = ReadBoolean(values, "fullscreen", false);
@@ -570,6 +586,10 @@ namespace WindowsLANRemoteControlHost
                     button,
                     new[] { new KeyValuePair<string, string>("30", "30 FPS"), new KeyValuePair<string, string>("60", "60 FPS"), new KeyValuePair<string, string>("120", "120 FPS") },
                     "fps");
+                else if (String.Equals(actionName, "quality_menu", StringComparison.Ordinal)) ShowChoiceMenu(
+                    button,
+                    new[] { new KeyValuePair<string, string>("clear", "清晰"), new KeyValuePair<string, string>("balanced", "均衡"), new KeyValuePair<string, string>("smooth", "流畅") },
+                    "quality");
                 else if (String.Equals(actionName, "scale_menu", StringComparison.Ordinal)) ShowChoiceMenu(
                     button,
                     new[] { new KeyValuePair<string, string>("fit", "适应 · 完整画面"), new KeyValuePair<string, string>("fill", "填充 · 无黑边") },
@@ -645,6 +665,7 @@ namespace WindowsLANRemoteControlHost
             grip.Visible = true;
             monitor.Visible = true;
             fps.Visible = true;
+            quality.Visible = true;
             keyboard.Visible = !viewOnly;
             clipboard.Visible = !viewOnly;
             files.Visible = !viewOnly;
@@ -871,13 +892,14 @@ namespace WindowsLANRemoteControlHost
         private static extern IntPtr LANRemoteVideoCreate(IntPtr parent);
 
         [DllImport("WindowsLANRemoteVideo.dll", CharSet = CharSet.Unicode, CallingConvention = CallingConvention.StdCall)]
-        private static extern int LANRemoteVideoConfigure(
+        private static extern int LANRemoteVideoConfigureV2(
             IntPtr handle,
             string host,
             uint port,
             string token,
             string monitor,
             uint fps,
+            string quality,
             int left,
             int top,
             int width,
@@ -1982,6 +2004,11 @@ namespace WindowsLANRemoteControlHost
             string token = ReadString(values, "token");
             string monitor = ReadString(values, "monitor");
             int fps = ReadInteger(values, "fps_limit", 60);
+            string quality = ReadString(values, "quality");
+            if (String.IsNullOrWhiteSpace(quality))
+            {
+                quality = "clear";
+            }
             Rectangle surface = BrowserRectangleToClient(
                 ReadDouble(values, "surface_left", 0),
                 ReadDouble(values, "surface_top", 0),
@@ -1996,17 +2023,19 @@ namespace WindowsLANRemoteControlHost
                 String.IsNullOrWhiteSpace(token) || token.Length > 512 ||
                 token.IndexOfAny(new[] { '\r', '\n' }) >= 0 ||
                 (fps != 30 && fps != 60 && fps != 120) ||
+                (quality != "clear" && quality != "balanced" && quality != "smooth") ||
                 surface.Width < 1 || surface.Height < 1)
             {
                 return false;
             }
-            int configured = LANRemoteVideoConfigure(
+            int configured = LANRemoteVideoConfigureV2(
                 nativeVideoHandle,
                 endpoint.Host,
                 (uint)endpoint.Port,
                 token,
                 String.IsNullOrWhiteSpace(monitor) ? "all" : monitor,
                 (uint)fps,
+                quality,
                 surface.Left,
                 surface.Top,
                 surface.Width,
@@ -2175,12 +2204,24 @@ namespace WindowsLANRemoteControlHost
             {
                 return RectangleF.Empty;
             }
+            float pixelScale = 1.0f;
+            try
+            {
+                using (Graphics graphics = browser.CreateGraphics())
+                {
+                    pixelScale = Math.Max(1.0f, Math.Min(4.0f, graphics.DpiX / 96.0f));
+                }
+            }
+            catch
+            {
+                pixelScale = 1.0f;
+            }
             Point topLeft = browser.PointToScreen(new Point(
-                (int)Math.Round(left),
-                (int)Math.Round(top)));
+                (int)Math.Round(left * pixelScale),
+                (int)Math.Round(top * pixelScale)));
             Point bottomRight = browser.PointToScreen(new Point(
-                (int)Math.Round(left + width),
-                (int)Math.Round(top + height)));
+                (int)Math.Round((left + width) * pixelScale),
+                (int)Math.Round((top + height) * pixelScale)));
             return RectangleF.FromLTRB(topLeft.X, topLeft.Y, bottomRight.X, bottomRight.Y);
         }
 

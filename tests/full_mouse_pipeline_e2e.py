@@ -47,6 +47,7 @@ class AuditState:
         self.screen_request_times: list[float] = []
         self.screen_request_queries: list[str] = []
         self.cursor_request_times: list[float] = []
+        self.input_connections = 0
 
     def record(self, source: str, payload: dict[str, Any]) -> None:
         with self.lock:
@@ -253,6 +254,8 @@ class AuditHandler(BaseHTTPRequestHandler):
         if self.path != "/input-stream":
             self.json_response({"ok": False, "error": "not found"}, HTTPStatus.NOT_FOUND)
             return
+        with self.server.state.lock:
+            self.server.state.input_connections += 1
         self.send_response(HTTPStatus.OK)
         self.send_header("Connection", "keep-alive")
         self.send_header("X-LAN-Input-Protocol", "1")
@@ -341,6 +344,8 @@ user32 = ctypes.windll.user32
 gdi32 = ctypes.windll.gdi32
 kernel32 = ctypes.windll.kernel32
 
+user32.SetProcessDPIAware.argtypes = []
+user32.SetProcessDPIAware.restype = wintypes.BOOL
 user32.EnumWindows.argtypes = [ctypes.c_void_p, wintypes.LPARAM]
 user32.EnumWindows.restype = wintypes.BOOL
 user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
@@ -525,6 +530,7 @@ def close_process(window: int, process_id: int) -> None:
 
 def main() -> int:
     global CONTROLLER_PORT
+    user32.SetProcessDPIAware()
     state = AuditState()
     server = AuditServer(state)
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -617,6 +623,8 @@ def main() -> int:
         for _ in range(4):
             if not user32.SetCursorPos(point.x, point.y):
                 raise ctypes.WinError()
+            actual_cursor = wintypes.POINT()
+            user32.GetCursorPos(ctypes.byref(actual_cursor))
             time.sleep(0.12)
             if force_foreground(window):
                 user32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
@@ -627,7 +635,14 @@ def main() -> int:
         if not state.input_event.is_set():
             with state.lock:
                 observed = list(state.frames)
-            raise TimeoutError(f"actual page/native bridge did not forward click and wheel: {observed}")
+                input_connections = state.input_connections
+            raise TimeoutError(
+                "actual page/native bridge did not forward click and wheel: "
+                f"{observed}; connections={input_connections}; "
+                f"target=({point.x},{point.y}); "
+                f"actual=({actual_cursor.x},{actual_cursor.y}); "
+                f"{window_diagnostics(window)}"
+            )
         cadence_deadline = time.monotonic() + 2
         while time.monotonic() < cadence_deadline:
             with state.lock:
