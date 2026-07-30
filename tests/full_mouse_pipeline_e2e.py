@@ -22,6 +22,10 @@ from PIL import Image
 TOKEN = "abcdefghijklmnop"
 CONTROLLER_PORT = int(os.environ.get("LAN_REMOTE_CONTROLLER_PORT", "0"))
 MJPEG_WEBVIEW_DISPLAY_FPS_FLOOR = 24
+FRAME_WIDTH = 1440
+FRAME_HEIGHT = 900
+REMOTE_WIDTH = 1280
+REMOTE_HEIGHT = 720
 WM_CLOSE = 0x0010
 MOUSEEVENTF_LEFTDOWN = 0x0002
 MOUSEEVENTF_LEFTUP = 0x0004
@@ -63,7 +67,10 @@ class AuditState:
 
 
 def jpeg_frame(red: int = 17) -> bytes:
-    image = Image.new("RGB", (1280, 720), (red, 27, 42))
+    # The encoded frame deliberately has a different aspect ratio from the
+    # remote input coordinate space. This catches cursor/click drift when a
+    # physical DXGI frame differs from the Windows monitor coordinate geometry.
+    image = Image.new("RGB", (FRAME_WIDTH, FRAME_HEIGHT), (red, 27, 42))
     output = io.BytesIO()
     image.save(output, format="JPEG", quality=82, optimize=False)
     return output.getvalue()
@@ -126,8 +133,8 @@ class AuditHandler(BaseHTTPRequestHandler):
                         {
                             "id": "all",
                             "label": "Audit display",
-                            "width": 1280,
-                            "height": 720,
+                            "width": REMOTE_WIDTH,
+                            "height": REMOTE_HEIGHT,
                             "left": 0,
                             "top": 0,
                             "primary": True,
@@ -188,10 +195,10 @@ class AuditHandler(BaseHTTPRequestHandler):
                         {
                             "ok": True,
                             "visible": True,
-                            "x": 640,
-                            "y": 360,
-                            "width": 1280,
-                            "height": 720,
+                            "x": REMOTE_WIDTH // 2,
+                            "y": REMOTE_HEIGHT // 2,
+                            "width": REMOTE_WIDTH,
+                            "height": REMOTE_HEIGHT,
                             "input_source": "controller",
                         },
                         separators=(",", ":"),
@@ -207,10 +214,10 @@ class AuditHandler(BaseHTTPRequestHandler):
                 {
                     "ok": True,
                     "visible": True,
-                    "x": 640,
-                    "y": 360,
-                    "width": 1280,
-                    "height": 720,
+                    "x": REMOTE_WIDTH // 2,
+                    "y": REMOTE_HEIGHT // 2,
+                    "width": REMOTE_WIDTH,
+                    "height": REMOTE_HEIGHT,
                     "input_source": "controller",
                 }
             )
@@ -705,6 +712,13 @@ def main() -> int:
     original_cursor = wintypes.POINT()
     user32.GetCursorPos(ctypes.byref(original_cursor))
     try:
+        # CenterScreen follows the monitor containing the cursor. Pin the audit
+        # window to the primary display so a previous multi-monitor test run
+        # cannot make the maximize/work-area assertion nondeterministic.
+        user32.SetCursorPos(
+            max(1, user32.GetSystemMetrics(0) // 2),
+            max(1, user32.GetSystemMetrics(1) // 2),
+        )
         devices = local_json("/api/devices").get("devices", [])
         local_device = next(
             (device for device in devices if isinstance(device, dict) and device.get("is_self")),
@@ -764,6 +778,19 @@ def main() -> int:
         point = wintypes.POINT(
             max(1, (rect.right - rect.left) // 2),
             max(1, int((rect.bottom - rect.top) * 0.68)),
+        )
+        client_width = rect.right - rect.left
+        client_height = rect.bottom - rect.top
+        frame_scale = min(client_width / FRAME_WIDTH, client_height / FRAME_HEIGHT)
+        frame_width = FRAME_WIDTH * frame_scale
+        frame_height = FRAME_HEIGHT * frame_scale
+        frame_left = (client_width - frame_width) / 2
+        frame_top = (client_height - frame_height) / 2
+        expected_remote_x = round(
+            (point.x - frame_left) / frame_width * (REMOTE_WIDTH - 1)
+        )
+        expected_remote_y = round(
+            (point.y - frame_top) / frame_height * (REMOTE_HEIGHT - 1)
         )
         if not user32.ClientToScreen(window, ctypes.byref(point)):
             raise ctypes.WinError()
@@ -835,6 +862,29 @@ def main() -> int:
             screen_times = [timestamp for timestamp, _ in stream_requests]
             screen_queries = [query for _, query in stream_requests]
             cursor_times = list(state.cursor_request_times)
+        mouse_down = next(
+            (
+                payload
+                for _, payload in observed
+                if str(payload.get("type", "")) == "mouse_down"
+            ),
+            None,
+        )
+        if mouse_down is None:
+            raise RuntimeError(f"mouse down payload missing: {observed}")
+        actual_remote_x = int(mouse_down.get("x", -1))
+        actual_remote_y = int(mouse_down.get("y", -1))
+        if (
+            abs(actual_remote_x - expected_remote_x) > 4
+            or abs(actual_remote_y - expected_remote_y) > 4
+        ):
+            raise RuntimeError(
+                "remote coordinates drifted from the actual MJPEG content rectangle: "
+                f"expected=({expected_remote_x},{expected_remote_y}) "
+                f"actual=({actual_remote_x},{actual_remote_y}) "
+                f"frame={FRAME_WIDTH}x{FRAME_HEIGHT} "
+                f"coordinates={REMOTE_WIDTH}x{REMOTE_HEIGHT}"
+            )
         if len(screen_times) < 5:
             raise TimeoutError(f"low-latency screen loop produced only {len(screen_times)} frames")
         if len(cursor_times) < 5:

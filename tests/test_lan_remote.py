@@ -216,6 +216,17 @@ class CoreFunctionTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("simplejpeg==1.9.0", requirements)
 
+    def test_dxgi_stream_reads_the_continuous_latest_frame(self) -> None:
+        source = (
+            Path(__file__).resolve().parents[1] / "lan_remote.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "camera.start(target_fps=LOW_LATENCY_CAPTURE_FPS, video_mode=True)",
+            source,
+        )
+        self.assertIn("frame = camera.get_latest_frame(copy=False)", source)
+        self.assertNotIn("camera.grab(copy=False)", source)
+
     def test_native_video_protocol_round_trip_and_validation(self) -> None:
         message = lan_remote.NativeVideoMessage(
             message_type=lan_remote.NATIVE_VIDEO_MESSAGE_ACCESS_UNIT,
@@ -840,6 +851,17 @@ class CoreFunctionTests(unittest.TestCase):
         self.assertIn('id="remotePointer"', html)
         self.assertIn(
             "const remoteWidth = state.remoteFrameWidth || image.naturalWidth || 0",
+            html,
+        )
+        self.assertIn("function remoteScreenContentRect(image =", html)
+        self.assertIn("const naturalWidth = Number(image.naturalWidth) || 0", html)
+        self.assertIn("const content = remoteScreenContentRect(image);", html)
+        self.assertIn(
+            "const x = (event.clientX - content.left) / content.width * remoteWidth",
+            html,
+        )
+        self.assertNotIn(
+            "const scale = Math.min(rect.width / remoteWidth, rect.height / remoteHeight)",
             html,
         )
         host = (Path(__file__).resolve().parents[1] / "packaging" / "ControlWindowHost.cs").read_text(encoding="utf-8")

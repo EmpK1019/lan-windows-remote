@@ -65,7 +65,7 @@ if platform.system() == "Windows":
 
 
 APP_NAME = "Windows LAN Remote"
-APP_VERSION = "1.2.8"
+APP_VERSION = "1.2.9"
 GITHUB_REPOSITORY = "EmpK1019/lan-windows-remote"
 GITHUB_LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPOSITORY}/releases/latest"
 DEFAULT_PORT = 8765
@@ -1664,7 +1664,10 @@ JPEG_QUALITY_GUID = GUID(
 )
 JPEG_QUALITY = 82
 ENCODER_PARAMETER_VALUE_TYPE_LONG = 4
-LOW_LATENCY_CAPTURE_FPS = 120
+# A 120 Hz Desktop Duplication producer can consume enough memory bandwidth on
+# high-DPI/multi-monitor desktops to starve JPEG encoding and increase latency.
+# The UI values remain stream ceilings; the capture producer is quality-first.
+LOW_LATENCY_CAPTURE_FPS = 60
 LOW_LATENCY_STREAM_FPS = 60
 CONTROL_STREAM_FPS_OPTIONS = frozenset({30, 60, 120})
 CONTROL_STREAM_QUALITY_OPTIONS = frozenset({"clear", "balanced", "smooth"})
@@ -2089,7 +2092,9 @@ class LowLatencyDesktopCapture:
                     if device_name.upper() not in monitor_ids:
                         camera.release()
                         continue
-                    camera.start(target_fps=LOW_LATENCY_CAPTURE_FPS, video_mode=False)
+                    # Continuous mode keeps the latest complete desktop frame
+                    # available even when a display is visually static.
+                    camera.start(target_fps=LOW_LATENCY_CAPTURE_FPS, video_mode=True)
                     self.cameras[device_name] = camera
             if not self.cameras:
                 raise RuntimeError("DXGI did not expose an active display")
@@ -2122,12 +2127,7 @@ class LowLatencyDesktopCapture:
                 camera = self.cameras.get(str(monitor["id"]))
                 if camera is None:
                     raise RuntimeError(f"DXGI display is unavailable: {monitor['id']}")
-                frame = camera.grab(copy=False)
-                if frame is None:
-                    deadline = time.monotonic() + 0.25
-                    while frame is None and time.monotonic() < deadline:
-                        time.sleep(0.004)
-                        frame = camera.grab(copy=False)
+                frame = camera.get_latest_frame(copy=False)
                 if frame is None:
                     raise RuntimeError(f"DXGI display produced no frame: {monitor['id']}")
                 frames.append((monitor, frame))

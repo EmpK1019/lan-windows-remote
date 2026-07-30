@@ -3585,22 +3585,12 @@
         pointer.classList.remove("visible");
         return;
       }
-      const imageRect = image.getBoundingClientRect();
       const stageRect = $("remoteStage").getBoundingClientRect();
       const remoteWidth = Number(cursor.width) || image.naturalWidth;
       const remoteHeight = Number(cursor.height) || image.naturalHeight;
-      if (sessionScaleMode() === "fill") {
-        const left = imageRect.left - stageRect.left + cursor.x / remoteWidth * imageRect.width - 2;
-        const top = imageRect.top - stageRect.top + cursor.y / remoteHeight * imageRect.height - 1.6;
-        pointer.style.transform = `translate3d(${left}px, ${top}px, 0)`;
-        pointer.classList.add("visible");
-        return;
-      }
-      const scale = Math.min(imageRect.width / remoteWidth, imageRect.height / remoteHeight);
-      const contentWidth = remoteWidth * scale;
-      const contentHeight = remoteHeight * scale;
-      const left = imageRect.left - stageRect.left + (imageRect.width - contentWidth) / 2 + cursor.x * scale - 2;
-      const top = imageRect.top - stageRect.top + (imageRect.height - contentHeight) / 2 + cursor.y * scale - 1.6;
+      const content = remoteScreenContentRect(image);
+      const left = content.left - stageRect.left + cursor.x / remoteWidth * content.width - 2;
+      const top = content.top - stageRect.top + cursor.y / remoteHeight * content.height - 1.6;
       pointer.style.transform = `translate3d(${left}px, ${top}px, 0)`;
       pointer.classList.add("visible");
     }
@@ -3829,23 +3819,39 @@
       pollRemoteLockStatus(session);
     }
 
+    function remoteScreenContentRect(image = $("remoteScreen")) {
+      const rect = image.getBoundingClientRect();
+      const naturalWidth = Number(image.naturalWidth) || 0;
+      const naturalHeight = Number(image.naturalHeight) || 0;
+      if (
+        sessionScaleMode() === "fill" ||
+        naturalWidth <= 0 ||
+        naturalHeight <= 0 ||
+        rect.width <= 0 ||
+        rect.height <= 0
+      ) {
+        return {left: rect.left, top: rect.top, width: rect.width, height: rect.height};
+      }
+      const scale = Math.min(rect.width / naturalWidth, rect.height / naturalHeight);
+      const width = naturalWidth * scale;
+      const height = naturalHeight * scale;
+      return {
+        left: rect.left + (rect.width - width) / 2,
+        top: rect.top + (rect.height - height) / 2,
+        width,
+        height
+      };
+    }
+
     function remotePoint(event) {
       const image = $("remoteScreen");
       const remoteWidth = state.remoteFrameWidth || image.naturalWidth;
       const remoteHeight = state.remoteFrameHeight || image.naturalHeight;
       if (!remoteWidth || !remoteHeight) return null;
-      const rect = image.getBoundingClientRect();
-      if (sessionScaleMode() === "fill") {
-        const x = (event.clientX - rect.left) / rect.width * remoteWidth;
-        const y = (event.clientY - rect.top) / rect.height * remoteHeight;
-        if (x < 0 || y < 0 || x > remoteWidth || y > remoteHeight) return null;
-        return {x: Math.round(x), y: Math.round(y)};
-      }
-      const scale = Math.min(rect.width / remoteWidth, rect.height / remoteHeight);
-      const width = remoteWidth * scale;
-      const height = remoteHeight * scale;
-      const x = (event.clientX - rect.left - (rect.width - width) / 2) / scale;
-      const y = (event.clientY - rect.top - (rect.height - height) / 2) / scale;
+      const content = remoteScreenContentRect(image);
+      if (content.width <= 0 || content.height <= 0) return null;
+      const x = (event.clientX - content.left) / content.width * remoteWidth;
+      const y = (event.clientY - content.top) / content.height * remoteHeight;
       if (x < 0 || y < 0 || x > remoteWidth || y > remoteHeight) return null;
       return {x: Math.round(x), y: Math.round(y)};
     }
@@ -3862,25 +3868,11 @@
 
     function nativeInputLayout() {
       const image = $("remoteScreen");
-      const rect = image.getBoundingClientRect();
+      const content = remoteScreenContentRect(image);
       const remoteWidth = state.remoteFrameWidth || image.naturalWidth || 0;
       const remoteHeight = state.remoteFrameHeight || image.naturalHeight || 0;
-      let contentLeft = rect.left;
-      let contentTop = rect.top;
-      let contentWidth = 0;
-      let contentHeight = 0;
-      if (remoteWidth > 0 && remoteHeight > 0 && rect.width > 0 && rect.height > 0) {
-        if (sessionScaleMode() === "fill") {
-          contentWidth = rect.width;
-          contentHeight = rect.height;
-        } else {
-          const scale = Math.min(rect.width / remoteWidth, rect.height / remoteHeight);
-          contentWidth = remoteWidth * scale;
-          contentHeight = remoteHeight * scale;
-          contentLeft += (rect.width - contentWidth) / 2;
-          contentTop += (rect.height - contentHeight) / 2;
-        }
-      }
+      const contentWidth = remoteWidth > 0 && remoteHeight > 0 ? content.width : 0;
+      const contentHeight = remoteWidth > 0 && remoteHeight > 0 ? content.height : 0;
       const exclusions = [
         visibleElementRect(document.querySelector(".remote-toolbar")),
         visibleElementRect($("remoteTitlebar")),
@@ -3889,8 +3881,8 @@
         $("qualityMenu").classList.contains("show") ? visibleElementRect($("qualityMenu")) : null
       ].filter(Boolean);
       return {
-        content_left: contentLeft,
-        content_top: contentTop,
+        content_left: content.left,
+        content_top: content.top,
         content_width: contentWidth,
         content_height: contentHeight,
         remote_width: remoteWidth,
