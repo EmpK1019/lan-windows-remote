@@ -164,12 +164,57 @@ class CoreFunctionTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         server = (root / "lan_remote.py").read_text(encoding="utf-8")
         html = (root / "web" / "index.html").read_text(encoding="utf-8")
+        host = (root / "packaging" / "ControlWindowHost.cs").read_text(encoding="utf-8")
+        build = (root / "scripts" / "build-windows-installer.ps1").read_text(encoding="utf-8")
 
         self.assertIn("return [MJPEG_VIDEO_CAPABILITY]", server)
         self.assertIn('self.send_header("X-LAN-Video-Transport", MJPEG_VIDEO_CAPABILITY)', server)
         self.assertNotIn('"MJPEG 仅用于锁屏与安全桌面"', server)
         self.assertIn("startDesktopScreenStream(session);", html)
         self.assertIn("document.body.classList.remove(\"native-video-active\")", html)
+        shown_handler = host.split("Shown += async delegate", 1)[1].split("await InitializeBrowser();", 1)[0]
+        self.assertNotIn("LANRemoteVideoCreate", shown_handler)
+        self.assertNotIn("build-native-video.ps1", build)
+        self.assertNotIn("WindowsLANRemoteVideo.dll", build)
+
+    def test_normal_mjpeg_capture_prefers_dxgi_and_keeps_gdi_as_fallback(self) -> None:
+        dxgi_frame = (b"dxgi", "image/jpeg", 1920, 1200)
+        with patch.object(
+            lan_remote.LOW_LATENCY_CAPTURE,
+            "capture",
+            return_value=dxgi_frame,
+        ) as capture:
+            self.assertEqual(
+                lan_remote.capture_low_latency_screen("all", 60, "clear"),
+                dxgi_frame,
+            )
+        capture.assert_called_once_with("all", 60, "clear")
+
+        with (
+            patch.object(
+                lan_remote.LOW_LATENCY_CAPTURE,
+                "capture",
+                side_effect=RuntimeError("DXGI unavailable"),
+            ),
+            patch.object(
+                lan_remote,
+                "capture_screen_image",
+                return_value=(b"gdi", "image/jpeg"),
+            ) as fallback,
+            patch.object(lan_remote, "screen_rect", return_value=(0, 0, 1920, 1200)),
+        ):
+            self.assertEqual(
+                lan_remote.capture_low_latency_screen("all", 60, "clear"),
+                (b"gdi", "image/jpeg", 1920, 1200),
+            )
+        fallback.assert_called_once_with("all", False, 90, 2880, 1800)
+
+    def test_clear_mjpeg_profile_preserves_desktop_text_chroma(self) -> None:
+        self.assertEqual(lan_remote.mjpeg_quality_profile("clear"), (2880, 1800, 90, 0))
+        requirements = (
+            Path(__file__).resolve().parents[1] / "packaging" / "requirements-build.txt"
+        ).read_text(encoding="utf-8")
+        self.assertIn("simplejpeg==1.9.0", requirements)
 
     def test_native_video_protocol_round_trip_and_validation(self) -> None:
         message = lan_remote.NativeVideoMessage(

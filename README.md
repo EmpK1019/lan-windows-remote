@@ -65,13 +65,13 @@ LAN Remote 是一个 Windows 桌面软件，只在局域网内工作。启动后
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-windows-installer.ps1
 ```
 
-构建机需要 Visual Studio 2022 C++ Build Tools（x64）和 Windows 10/11 SDK。脚本会显式探测工具链、编译并测试保留的原生组件，然后执行 MJPEG 持续出帧、WebView2 控制窗口、原生输入与鼠标钩子的真实端到端门禁。
+构建机需要 Windows 10/11 SDK 和 .NET Framework C# 编译器。生产包不再构建或携带 H.264 视频窗口组件；脚本会执行 DXGI + MJPEG 持续出帧、WebView2 控制窗口、原生输入与鼠标钩子的真实端到端门禁。
 
 构建产物：
 
-- `dist\WindowsLANRemote-1.2.7-portable.zip`：免安装桌面程序（解压后运行其中的 EXE）
-- `dist\WindowsLANRemoteSetup-1.2.7.exe`：管理员安装包
-- `dist\WindowsLANRemoteService-1.2.7.exe`：构建产生的安全桌面服务组件
+- `dist\WindowsLANRemote-1.2.8-portable.zip`：免安装桌面程序（解压后运行其中的 EXE）
+- `dist\WindowsLANRemoteSetup-1.2.8.exe`：管理员安装包
+- `dist\WindowsLANRemoteService-1.2.8.exe`：构建产生的安全桌面服务组件
 
 安装包需要 UAC 管理员确认，安装位置为 `%ProgramFiles%\Windows LAN Remote`。它会创建开始菜单快捷方式、卸载项、专用网络防火墙规则，并注册自动启动的 `WindowsLANRemoteSecureDesktop` LocalSystem 服务。服务只在 `127.0.0.1:8767` 和 `127.0.0.1:8768` 上提供经过本机密钥验证的安全桌面与高权限输入通道，不直接对局域网开放。
 

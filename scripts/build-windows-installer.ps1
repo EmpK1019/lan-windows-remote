@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.2.7",
+    [string]$Version = "1.2.8",
     [switch]$SkipDependencyInstall
 )
 
@@ -22,9 +22,6 @@ $ServicePath = Join-Path $DistDir "WindowsLANRemoteService-$Version.exe"
 $IconPath = Join-Path $Root "assets\lan-remote-icon.ico"
 $WebViewLibDir = Join-Path $Root ".venv-build\Lib\site-packages\webview\lib"
 $ControlHostPath = Join-Path $PortableDir "WindowsLANRemoteControlHost.exe"
-$NativeBuildDir = Join-Path $BuildDir "native"
-$NativeVideoDll = Join-Path $NativeBuildDir "WindowsLANRemoteVideo.dll"
-$NativeVideoEncoder = Join-Path $NativeBuildDir "WindowsLANRemoteVideoEncoder.exe"
 
 function Assert-Tool {
     param([string]$Name)
@@ -52,17 +49,6 @@ if (-not (Test-Path -LiteralPath $VenvPython)) {
 
 if (-not $SkipDependencyInstall) {
     & $VenvPython -m pip install -r (Join-Path $PackagingDir "requirements-build.txt")
-}
-
-& powershell.exe `
-    -NoProfile `
-    -NonInteractive `
-    -ExecutionPolicy Bypass `
-    -File (Join-Path $Root "scripts\build-native-video.ps1") `
-    -OutputDir $NativeBuildDir `
-    -RunTests
-if ($LASTEXITCODE -ne 0) {
-    throw "Native H.264 components failed to build or pass protocol tests (exit $LASTEXITCODE)."
 }
 
 $SourceText = Get-Content -Raw -Encoding UTF8 (Join-Path $Root "lan_remote.py")
@@ -150,6 +136,7 @@ finally {
     --add-data "$((Join-Path $Root 'web'));web" `
     --add-data "$((Join-Path $Root 'assets'));assets" `
     --collect-all dxcam `
+    --collect-all simplejpeg `
     --icon $IconPath `
     --distpath $DistDir `
     --workpath (Join-Path $BuildDir "pyinstaller") `
@@ -161,9 +148,6 @@ if ($LASTEXITCODE -ne 0) {
 if (-not (Test-Path -LiteralPath $PortableExecutable)) {
     throw "Portable application directory was not created at $PortableDir"
 }
-
-Copy-Item -LiteralPath $NativeVideoDll -Destination $PortableDir -Force
-Copy-Item -LiteralPath $NativeVideoEncoder -Destination $PortableDir -Force
 
 & $CscPath `
     /nologo `
@@ -345,9 +329,7 @@ $RequiredPortableFiles = @(
     $ControlHostPath,
     (Join-Path $PortableDir "Microsoft.Web.WebView2.Core.dll"),
     (Join-Path $PortableDir "Microsoft.Web.WebView2.WinForms.dll"),
-    (Join-Path $PortableDir "WebView2Loader.dll"),
-    (Join-Path $PortableDir "WindowsLANRemoteVideo.dll"),
-    (Join-Path $PortableDir "WindowsLANRemoteVideoEncoder.exe")
+    (Join-Path $PortableDir "WebView2Loader.dll")
 )
 foreach ($RequiredFile in $RequiredPortableFiles) {
     if (-not (Test-Path -LiteralPath $RequiredFile)) {

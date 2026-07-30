@@ -903,8 +903,10 @@ namespace WindowsLANRemoteControlHost
         private int lastRemoteX;
         private int lastRemoteY;
         private bool nativeTransportFailed;
+        // The production control surface is WebView MJPEG-only.  Keep this
+        // handle at zero so the retired H.264 child window is never created.
         private IntPtr nativeVideoHandle = IntPtr.Zero;
-        private string nativeVideoUnavailableReason = "native video DLL unavailable";
+        private string nativeVideoUnavailableReason = "native H.264 video is disabled";
         private NativeGlassToolbar nativeToolbar;
         private bool nativeOverlayRequestedVisible;
         private NativeResizeGripOverlay nativeResizeGrip;
@@ -1479,34 +1481,6 @@ namespace WindowsLANRemoteControlHost
                         InitializeKeyboardHook();
                         InitializeMouseHook();
                         StartNativeInputWorker();
-                        try
-                        {
-                            nativeVideoHandle = LANRemoteVideoCreate(Handle);
-                            if (nativeVideoHandle == IntPtr.Zero)
-                            {
-                                StringBuilder error = new StringBuilder(1024);
-                                LANRemoteVideoGetLastError(error, error.Capacity);
-                                if (error.Length > 0)
-                                {
-                                    nativeVideoUnavailableReason = error.ToString();
-                                }
-                            }
-                        }
-                        catch (DllNotFoundException ex)
-                        {
-                            nativeVideoHandle = IntPtr.Zero;
-                            nativeVideoUnavailableReason = ex.Message;
-                        }
-                        catch (EntryPointNotFoundException ex)
-                        {
-                            nativeVideoHandle = IntPtr.Zero;
-                            nativeVideoUnavailableReason = ex.Message;
-                        }
-                        catch (BadImageFormatException ex)
-                        {
-                            nativeVideoHandle = IntPtr.Zero;
-                            nativeVideoUnavailableReason = ex.Message;
-                        }
                     }
                     await InitializeBrowser();
                 }

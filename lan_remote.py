@@ -54,13 +54,18 @@ except ImportError:  # Source checkouts retain the GDI fallback until dependenci
     dxcam = None
     np = None
 
+try:
+    import simplejpeg
+except ImportError:  # Development source checkouts can still use Pillow.
+    simplejpeg = None
+
 if platform.system() == "Windows":
     from ctypes import wintypes
     import winreg
 
 
 APP_NAME = "Windows LAN Remote"
-APP_VERSION = "1.2.7"
+APP_VERSION = "1.2.8"
 GITHUB_REPOSITORY = "EmpK1019/lan-windows-remote"
 GITHUB_LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPOSITORY}/releases/latest"
 DEFAULT_PORT = 8765
@@ -1664,7 +1669,11 @@ LOW_LATENCY_STREAM_FPS = 60
 CONTROL_STREAM_FPS_OPTIONS = frozenset({30, 60, 120})
 CONTROL_STREAM_QUALITY_OPTIONS = frozenset({"clear", "balanced", "smooth"})
 MJPEG_QUALITY_PROFILES: dict[str, tuple[int, int, int, int]] = {
-    "clear": (1920, 1200, 86, 2),
+    # Text-heavy desktop content is visibly degraded by 4:2:0 chroma
+    # subsampling even when the luma resolution is unchanged.  Clear mode
+    # also preserves common 2880x1800 laptop panels: avoiding a CPU resize
+    # removes roughly one frame of latency and lets the controller GPU scale.
+    "clear": (2880, 1800, 90, 0),
     "balanced": (1600, 1000, 76, 2),
     "smooth": (1280, 800, 64, 2),
 }
@@ -1675,6 +1684,29 @@ MAX_DESKTOP_BACKGROUND_BYTES = 128 * 1024 * 1024
 
 def mjpeg_quality_profile(quality: str) -> tuple[int, int, int, int]:
     return MJPEG_QUALITY_PROFILES.get(quality, MJPEG_QUALITY_PROFILES["clear"])
+
+
+def encode_rgb_jpeg(pixels: Any, jpeg_quality: int, subsampling: int) -> bytes:
+    if simplejpeg is not None and np is not None:
+        colorsubsampling = {0: "444", 1: "422", 2: "420"}.get(subsampling, "420")
+        return simplejpeg.encode_jpeg(
+            np.ascontiguousarray(pixels),
+            quality=max(1, min(100, int(jpeg_quality))),
+            colorspace="RGB",
+            colorsubsampling=colorsubsampling,
+            fastdct=False,
+        )
+
+    image = pixels if isinstance(pixels, Image.Image) else Image.fromarray(pixels, "RGB")
+    output = io.BytesIO()
+    image.save(
+        output,
+        format="JPEG",
+        quality=jpeg_quality,
+        optimize=False,
+        subsampling=subsampling,
+    )
+    return output.getvalue()
 
 
 def configure_win32_signatures() -> None:
@@ -2116,18 +2148,18 @@ class LowLatencyDesktopCapture:
                     if width > 0 and height > 0:
                         pixels[y : y + height, x : x + width] = frame[:height, :width]
 
-            image = Image.fromarray(pixels, "RGB")
-            if image.size != (output_width, output_height):
-                image = image.resize((output_width, output_height), Image.Resampling.BOX)
-            output = io.BytesIO()
-            image.save(
-                output,
-                format="JPEG",
-                quality=jpeg_quality,
-                optimize=False,
-                subsampling=subsampling,
+            if (source_width, source_height) != (output_width, output_height):
+                image = Image.fromarray(pixels, "RGB").resize(
+                    (output_width, output_height),
+                    Image.Resampling.BOX,
+                )
+                pixels = np.asarray(image)
+            return (
+                encode_rgb_jpeg(pixels, jpeg_quality, subsampling),
+                "image/jpeg",
+                source_width,
+                source_height,
             )
-            return output.getvalue(), "image/jpeg", source_width, source_height
 
 
 LOW_LATENCY_CAPTURE = LowLatencyDesktopCapture()
@@ -2449,19 +2481,16 @@ def capture_low_latency_screen(
     quality: str = "clear",
 ) -> tuple[bytes, str, int, int]:
     try:
-        max_width, max_height, jpeg_quality, _ = mjpeg_quality_profile(quality)
-        data = capture_screen_jpeg(
-            monitor_id,
-            False,
-            jpeg_quality,
-            max_width,
-            max_height,
-        )
-        _, _, source_width, source_height = screen_rect(monitor_id)
-        return data, "image/jpeg", source_width, source_height
+        # DXGI runs continuously in the background and exposes its newest
+        # frame.  Encoding that frame directly keeps the MJPEG transport from
+        # waiting on a synchronous GDI desktop copy for every response.
+        return LOW_LATENCY_CAPTURE.capture(monitor_id, fps_limit, quality)
     except ValueError:
         raise
     except Exception:
+        # GDI remains a compatibility fallback for systems where Desktop
+        # Duplication is unavailable.  Secure desktops use their dedicated
+        # helper path before this function is reached.
         max_width, max_height, jpeg_quality, _ = mjpeg_quality_profile(quality)
         data, content_type = capture_screen_image(
             monitor_id,
