@@ -1880,9 +1880,10 @@ def configure_win32_signatures() -> None:
     gdiplus.GdipDisposeImage.restype = ctypes.c_uint
 
     ole32.CreateStreamOnHGlobal.argtypes = [wintypes.HGLOBAL, wintypes.BOOL, ctypes.POINTER(ctypes.c_void_p)]
-    ole32.CreateStreamOnHGlobal.restype = wintypes.HRESULT
+    hresult_type = getattr(wintypes, "HRESULT", ctypes.c_long)
+    ole32.CreateStreamOnHGlobal.restype = hresult_type
     ole32.GetHGlobalFromStream.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.HGLOBAL)]
-    ole32.GetHGlobalFromStream.restype = wintypes.HRESULT
+    ole32.GetHGlobalFromStream.restype = hresult_type
 
     kernel32.GlobalSize.argtypes = [wintypes.HGLOBAL]
     kernel32.GlobalSize.restype = ctypes.c_size_t
