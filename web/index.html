@@ -3302,6 +3302,17 @@
     }
 
     function startMjpegFallback(session, reason = "", retryable = true) {
+      // MJPEG is reserved for a confirmed lock screen or secure desktop. A
+      // normal-desktop codec failure is restarted in the native pipeline so a
+      // transient decoder error cannot silently become a high-latency session.
+      if (!remoteRequiresSecureMjpeg()) {
+        scheduleNativeVideoRestart(
+          session,
+          state.nativeVideoRevision,
+          reason || "普通桌面原生视频正在恢复"
+        );
+        return;
+      }
       state.nativeVideoRevision += 1;
       clearTimeout(state.nativeVideoStatusTimer);
       state.nativeVideoStatusTimer = 0;
@@ -3314,8 +3325,9 @@
       queueNativeVideoCommand({enabled: false});
       window.pywebview?.api?.set_native_overlay_state?.({visible: false}).catch(() => {});
       if (!session?.connected || session !== state.session) return;
-      setRemoteStatus(`MJPEG · ${controlQualityLabel(sessionControlQuality(session))} · 最高 ${sessionControlFps(session)} FPS${reason ? ` · ${reason}` : ""}`);
+      setRemoteStatus(`MJPEG 锁屏兼容模式 · ${controlQualityLabel(sessionControlQuality(session))} · 最高 ${sessionControlFps(session)} FPS${reason ? ` · ${reason}` : ""}`);
       startDesktopScreenStream(session);
+      if (retryable) scheduleNativeVideoRetry(session);
     }
 
     function remoteRequiresSecureMjpeg() {
@@ -3556,13 +3568,20 @@
         openPair(mode);
         return;
       }
-      state.nativeVideoPhase = "unavailable";
-      state.nativeVideoActive = false;
-      state.nativeVideoBootstrapVisible = false;
-      document.body.classList.remove("native-video-active");
-      queueNativeVideoCommand({enabled: false});
-      window.pywebview?.api?.set_native_overlay_state?.({visible: false}).catch(() => {});
-      startDesktopScreenStream(session);
+      const nativeAdvertised = Array.isArray(session.device.video_capabilities) &&
+        session.device.video_capabilities.includes("native_h264_v1");
+      if (remoteRequiresSecureMjpeg()) {
+        startMjpegFallback(session, "远端处于锁屏或安全桌面", true);
+      } else if (remoteWindowMode && nativeAdvertised && window.pywebview?.api?.configure_native_video) {
+        startNativeVideo(session);
+      } else {
+        state.nativeVideoPhase = "unavailable";
+        state.loadingFrame = false;
+        setRemoteStatus(
+          nativeAdvertised ? "原生视频控制窗口暂时不可用" : "对端未提供低延迟原生视频，请升级两端",
+          true
+        );
+      }
     }
 
     function updateRemoteCursorOverlay() {
@@ -3772,7 +3791,7 @@
     }
 
     async function pollRemoteLockStatus(session) {
-      if (!session?.connected || session !== state.session || session.viewOnly) return;
+      if (!session?.connected || session !== state.session) return;
       clearTimeout(state.remoteLockStatusTimer);
       try {
         const response = await fetch(endpoint(`/api/session-status?t=${Date.now()}`), {cache: "no-store"});
@@ -3780,22 +3799,28 @@
         if (response.ok && status.ok) {
           const locked = Boolean(status.session_locked);
           const secureDesktop = Boolean(status.secure_desktop_active);
-          const wasUnavailable =
+          const wasSecure =
             session.lastReportedLocked === true ||
             session.lastReportedSecureDesktop === true;
           session.lastReportedLocked = locked;
           session.lastReportedSecureDesktop = secureDesktop;
           state.remoteSecureDesktopActive = secureDesktop;
+          // Track the real lock state for both control and view-only sessions;
+          // overlay visibility separately suppresses the unlock action when
+          // the session is view-only.
           setRemoteUnlockVisible(locked);
+          const isSecure = locked || secureDesktop;
+          if (!wasSecure && isSecure && state.nativeVideoPhase !== "fallback") {
+            startMjpegFallback(session, "远端进入锁屏或安全桌面", true);
+          }
           if (
-            wasUnavailable &&
-            !locked &&
-            !secureDesktop &&
+            wasSecure &&
+            !isSecure &&
             state.nativeVideoDiagnostics?.transport === "mjpeg_v1"
           ) {
             scheduleNativeVideoRetry(session, 120);
           }
-          if (session.initialAutoUnlockPending) {
+          if (!session.viewOnly && session.initialAutoUnlockPending) {
             session.initialAutoUnlockPending = false;
             if (locked) await requestRemoteUnlock(false);
           }
@@ -3803,8 +3828,8 @@
       } catch {
         // A transient status failure must not interrupt the active desktop stream.
       } finally {
-        if (session === state.session && session.connected && !session.viewOnly) {
-          state.remoteLockStatusTimer = setTimeout(() => pollRemoteLockStatus(session), 900);
+        if (session === state.session && session.connected) {
+          state.remoteLockStatusTimer = setTimeout(() => pollRemoteLockStatus(session), 500);
         }
       }
     }
@@ -3812,7 +3837,7 @@
     function startRemoteLockMonitoring(session) {
       clearTimeout(state.remoteLockStatusTimer);
       state.remoteLockStatusTimer = 0;
-      if (!session?.connected || session.viewOnly) {
+      if (!session?.connected) {
         setRemoteUnlockVisible(false);
         return;
       }

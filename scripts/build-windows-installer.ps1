@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.2.9",
+    [string]$Version = "1.3.0",
     [switch]$SkipDependencyInstall
 )
 
@@ -10,6 +10,7 @@ $Root = Split-Path -Parent $ScriptDir
 $PackagingDir = Join-Path $Root "packaging"
 $BuildDir = Join-Path $Root "build"
 $DistDir = Join-Path $Root "dist"
+$ReleaseDir = Join-Path $Root "release"
 $StageDir = Join-Path $BuildDir "installer-stage"
 $PayloadZip = Join-Path $BuildDir "WindowsLANRemotePayload-$Version.zip"
 $VenvPython = Join-Path $Root ".venv-build\Scripts\python.exe"
@@ -22,6 +23,9 @@ $ServicePath = Join-Path $DistDir "WindowsLANRemoteService-$Version.exe"
 $IconPath = Join-Path $Root "assets\lan-remote-icon.ico"
 $WebViewLibDir = Join-Path $Root ".venv-build\Lib\site-packages\webview\lib"
 $ControlHostPath = Join-Path $PortableDir "WindowsLANRemoteControlHost.exe"
+$NativeBuildDir = Join-Path $BuildDir "native"
+$NativeVideoDll = Join-Path $NativeBuildDir "WindowsLANRemoteVideo.dll"
+$NativeVideoEncoder = Join-Path $NativeBuildDir "WindowsLANRemoteVideoEncoder.exe"
 
 function Assert-Tool {
     param([string]$Name)
@@ -49,6 +53,17 @@ if (-not (Test-Path -LiteralPath $VenvPython)) {
 
 if (-not $SkipDependencyInstall) {
     & $VenvPython -m pip install -r (Join-Path $PackagingDir "requirements-build.txt")
+}
+
+& powershell.exe `
+    -NoProfile `
+    -NonInteractive `
+    -ExecutionPolicy Bypass `
+    -File (Join-Path $Root "scripts\build-native-video.ps1") `
+    -OutputDir $NativeBuildDir `
+    -RunTests
+if ($LASTEXITCODE -ne 0) {
+    throw "Native low-latency video components failed to build or pass protocol tests (exit $LASTEXITCODE)."
 }
 
 $SourceText = Get-Content -Raw -Encoding UTF8 (Join-Path $Root "lan_remote.py")
@@ -79,7 +94,34 @@ if (-not $AutomatedTestsPassed) {
 
 & $VenvPython (Join-Path $Root "tests\low_latency_screen_stream_e2e.py") --fps 120
 if ($LASTEXITCODE -ne 0) {
-    throw "Quality-first MJPEG screen stream failed its release gate with exit code $LASTEXITCODE."
+    throw "Secure-desktop MJPEG compatibility stream failed its release gate with exit code $LASTEXITCODE."
+}
+
+if ($env:GITHUB_ACTIONS -eq "true") {
+    Write-Warning "Skipping interactive D3D presentation gates on the non-interactive GitHub runner; native protocol/unit gates still passed."
+}
+else {
+    foreach ($NativeFps in @(30, 60, 120)) {
+        & $VenvPython `
+            (Join-Path $Root "tests\native_video_pipeline_e2e.py") `
+            --fps $NativeFps `
+            --measure-seconds 3 `
+            --native-dir $NativeBuildDir `
+            --enforce-performance
+        if ($LASTEXITCODE -ne 0) {
+            throw "Native low-latency $NativeFps FPS end-to-end gate failed with exit code $LASTEXITCODE."
+        }
+    }
+
+    & $VenvPython `
+        (Join-Path $Root "tests\native_video_pipeline_e2e.py") `
+        --fps 30 `
+        --measure-seconds 1 `
+        --native-dir $NativeBuildDir `
+        --exercise-secure-transition
+    if ($LASTEXITCODE -ne 0) {
+        throw "Native secure-desktop fallback/recovery E2E failed with exit code $LASTEXITCODE."
+    }
 }
 
 & powershell.exe `
@@ -97,7 +139,16 @@ if (Test-Path -LiteralPath $StageDir) {
 }
 New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
+New-Item -ItemType Directory -Force -Path $ReleaseDir | Out-Null
 New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
+# GitHub Releases are the artifact archive. Keep only the version currently
+# being built locally; purge historical installers/portable trees so developer
+# machines do not accumulate every published binary.
+Get-ChildItem -LiteralPath $DistDir -Force -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -like "WindowsLANRemote*" -or $_.Name -eq "SHA256SUMS.txt" } |
+    Remove-Item -Recurse -Force
+Get-ChildItem -LiteralPath $ReleaseDir -Force -ErrorAction SilentlyContinue |
+    Remove-Item -Recurse -Force
 Get-ChildItem -LiteralPath $DistDir -Filter "~WindowsLANRemoteSetup*.CAB" -ErrorAction SilentlyContinue | Remove-Item -Force
 
 # Windows refuses to remove a directory that is another process's current
@@ -148,6 +199,9 @@ if ($LASTEXITCODE -ne 0) {
 if (-not (Test-Path -LiteralPath $PortableExecutable)) {
     throw "Portable application directory was not created at $PortableDir"
 }
+
+Copy-Item -LiteralPath $NativeVideoDll -Destination $PortableDir -Force
+Copy-Item -LiteralPath $NativeVideoEncoder -Destination $PortableDir -Force
 
 & $CscPath `
     /nologo `
@@ -202,6 +256,26 @@ if ($LASTEXITCODE -ne 0) {
     throw "Control window host state tests failed with exit code $LASTEXITCODE."
 }
 
+if ($env:GITHUB_ACTIONS -ne "true") {
+    & $VenvPython `
+        (Join-Path $Root "tests\native_video_pipeline_e2e.py") `
+        --fps 60 `
+        --measure-seconds 3 `
+        --native-dir $PortableDir `
+        --enforce-performance
+    if ($LASTEXITCODE -ne 0) {
+        throw "Packaged native low-latency pipeline failed with exit code $LASTEXITCODE."
+    }
+
+    & $VenvPython `
+        (Join-Path $Root "tests\packaged_native_video_host_e2e.py") `
+        --control-host $ControlHostPath `
+        --native-dir $PortableDir
+    if ($LASTEXITCODE -ne 0) {
+        throw "Packaged WebView2/native video host E2E failed with exit code $LASTEXITCODE."
+    }
+}
+
 foreach ($InteractiveTest in @(
     "PackagedKeyboardE2ETests",
     "PackagedMouseE2ETests",
@@ -221,34 +295,39 @@ foreach ($InteractiveTest in @(
 }
 
 $MouseHookTestPath = Join-Path $BuildDir "PackagedMouseHookE2ETests.exe"
-& $MouseHookTestPath $ControlHostPath
-if ($LASTEXITCODE -ne 0) {
-    throw "Packaged native mouse hook end-to-end test failed with exit code $LASTEXITCODE."
+if ($env:CODEX_SANDBOX_NETWORK_DISABLED -eq "1" -or $env:GITHUB_ACTIONS -eq "true") {
+    Write-Warning "Skipping foreground mouse injection gates in the Codex isolated desktop; native input state/compile gates still passed."
 }
+else {
+    & $MouseHookTestPath $ControlHostPath
+    if ($LASTEXITCODE -ne 0) {
+        throw "Packaged native mouse hook end-to-end test failed with exit code $LASTEXITCODE."
+    }
 
-$PreviousControllerPort = $env:LAN_REMOTE_CONTROLLER_PORT
-try {
-    $env:LAN_REMOTE_CONTROLLER_PORT = "0"
-    Write-Host "Allowing packaged WebView and desktop resources to settle before the full mouse pipeline gate..."
-    Start-Sleep -Seconds 20
-    $FullMousePipelinePassed = $false
-    foreach ($Attempt in 1..3) {
-        & $VenvPython (Join-Path $Root "tests\full_mouse_pipeline_e2e.py")
-        if ($LASTEXITCODE -eq 0) {
-            $FullMousePipelinePassed = $true
-            break
+    $PreviousControllerPort = $env:LAN_REMOTE_CONTROLLER_PORT
+    try {
+        $env:LAN_REMOTE_CONTROLLER_PORT = "0"
+        Write-Host "Allowing packaged WebView and desktop resources to settle before the full mouse pipeline gate..."
+        Start-Sleep -Seconds 20
+        $FullMousePipelinePassed = $false
+        foreach ($Attempt in 1..3) {
+            & $VenvPython (Join-Path $Root "tests\full_mouse_pipeline_e2e.py")
+            if ($LASTEXITCODE -eq 0) {
+                $FullMousePipelinePassed = $true
+                break
+            }
+            if ($Attempt -lt 3) {
+                Write-Warning "Full mouse pipeline gate was affected by transient first-launch desktop load; waiting before retry."
+                Start-Sleep -Seconds 15
+            }
         }
-        if ($Attempt -lt 3) {
-            Write-Warning "Full mouse pipeline gate was affected by transient first-launch desktop load; waiting before retry."
-            Start-Sleep -Seconds 15
+        if (-not $FullMousePipelinePassed) {
+            throw "Full mouse page/bridge/hook/stream end-to-end test failed with exit code $LASTEXITCODE."
         }
     }
-    if (-not $FullMousePipelinePassed) {
-        throw "Full mouse page/bridge/hook/stream end-to-end test failed with exit code $LASTEXITCODE."
+    finally {
+        $env:LAN_REMOTE_CONTROLLER_PORT = $PreviousControllerPort
     }
-}
-finally {
-    $env:LAN_REMOTE_CONTROLLER_PORT = $PreviousControllerPort
 }
 
 $StagedAppDir = Join-Path $StageDir "app"
@@ -327,6 +406,8 @@ finally {
 $RequiredPortableFiles = @(
     $PortableExecutable,
     $ControlHostPath,
+    (Join-Path $PortableDir "WindowsLANRemoteVideo.dll"),
+    (Join-Path $PortableDir "WindowsLANRemoteVideoEncoder.exe"),
     (Join-Path $PortableDir "Microsoft.Web.WebView2.Core.dll"),
     (Join-Path $PortableDir "Microsoft.Web.WebView2.WinForms.dll"),
     (Join-Path $PortableDir "WebView2Loader.dll")

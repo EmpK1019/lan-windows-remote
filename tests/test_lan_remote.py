@@ -139,7 +139,7 @@ class CoreFunctionTests(unittest.TestCase):
         disconnect.assert_called_once_with(7)
         self.assertEqual(wait_locked.call_args_list, [call(7, 1.0), call(7)])
 
-    def test_lock_events_and_mjpeg_primary_transport_are_wired(self) -> None:
+    def test_lock_events_and_native_primary_transport_are_wired(self) -> None:
         root = Path(__file__).resolve().parents[1]
         service = (root / "packaging" / "SecureDesktopService.cs").read_text(encoding="utf-8")
         native = (root / "native" / "WindowsLANRemoteVideo.cpp").read_text(encoding="utf-8")
@@ -148,34 +148,41 @@ class CoreFunctionTests(unittest.TestCase):
         self.assertIn("SessionChangeReason.SessionUnlock", service)
         self.assertIn('Path.Combine(directory, "session-state.json")', service)
         self.assertIn("helpersNeedRefresh = false;", service)
+        self.assertIn("stopEvent.WaitOne(500);", service)
+        self.assertNotIn("if (sessionId == stateSession)", service)
         self.assertIn('"decoding"', native)
         self.assertIn("rendered_frames_.load() > first_frame_rendered_count", native)
         self.assertIn("next_first_frame_keyframe", native)
         self.assertIn("(pending_sample_ && visible_.load())", native)
         self.assertIn("queue_signal_.notify_all();", native)
-        self.assertIn("function startDesktopScreenStream(session)", html)
-        self.assertIn("startDesktopScreenStream(session);", html)
-        self.assertIn("quality=${encodeURIComponent(quality)}", html)
-        self.assertNotIn("if (!remoteRequiresSecureMjpeg())", html)
+        self.assertIn("function startNativeVideoPreview(session)", html)
+        self.assertIn("nativeVideoBootstrapVisible", html)
+        self.assertIn('status?.state === "streaming"', html)
+        self.assertIn("renderedFrames > 0", html)
+        self.assertIn("if (!remoteRequiresSecureMjpeg())", html)
         self.assertIn("queueNativeVideoCommand({enabled: false})", html)
-        self.assertEqual(lan_remote.video_capabilities(), ["mjpeg_v1"])
+        self.assertIn("scheduleNativeVideoRetry(session, 120)", html)
+        with patch.object(lan_remote, "native_video_encoder_path", return_value=Path("encoder.exe")):
+            self.assertEqual(lan_remote.video_capabilities(), ["native_h264_v1", "mjpeg_v1"])
+        with patch.object(lan_remote, "native_video_encoder_path", return_value=None):
+            self.assertEqual(lan_remote.video_capabilities(), ["mjpeg_v1"])
 
-    def test_mjpeg_remains_primary_on_normal_and_secure_desktops(self) -> None:
+    def test_native_video_is_packaged_and_mjpeg_is_secure_only(self) -> None:
         root = Path(__file__).resolve().parents[1]
         server = (root / "lan_remote.py").read_text(encoding="utf-8")
         html = (root / "web" / "index.html").read_text(encoding="utf-8")
         host = (root / "packaging" / "ControlWindowHost.cs").read_text(encoding="utf-8")
         build = (root / "scripts" / "build-windows-installer.ps1").read_text(encoding="utf-8")
 
-        self.assertIn("return [MJPEG_VIDEO_CAPABILITY]", server)
+        self.assertIn("capabilities.insert(0, NATIVE_VIDEO_CAPABILITY)", server)
         self.assertIn('self.send_header("X-LAN-Video-Transport", MJPEG_VIDEO_CAPABILITY)', server)
-        self.assertNotIn('"MJPEG 仅用于锁屏与安全桌面"', server)
-        self.assertIn("startDesktopScreenStream(session);", html)
-        self.assertIn("document.body.classList.remove(\"native-video-active\")", html)
+        self.assertIn('"MJPEG 仅用于锁屏与安全桌面"', server)
+        self.assertIn("startNativeVideo(session);", html)
+        self.assertIn("startMjpegFallback(session, \"远端处于锁屏或安全桌面\", true);", html)
         shown_handler = host.split("Shown += async delegate", 1)[1].split("await InitializeBrowser();", 1)[0]
-        self.assertNotIn("LANRemoteVideoCreate", shown_handler)
-        self.assertNotIn("build-native-video.ps1", build)
-        self.assertNotIn("WindowsLANRemoteVideo.dll", build)
+        self.assertIn("LANRemoteVideoCreate", shown_handler)
+        self.assertIn("build-native-video.ps1", build)
+        self.assertIn("WindowsLANRemoteVideo.dll", build)
 
     def test_normal_mjpeg_capture_prefers_dxgi_and_keeps_gdi_as_fallback(self) -> None:
         dxgi_frame = (b"dxgi", "image/jpeg", 1920, 1200)
@@ -1574,6 +1581,7 @@ class HttpIntegrationTests(unittest.TestCase):
         self.assertTrue(json.loads(data)["ended"])
 
         with (
+            patch.object(lan_remote, "current_session_locked", return_value=False),
             patch.object(lan_remote, "secure_desktop_active", return_value=False),
             patch.object(lan_remote, "lock_remote_workstation") as lock_workstation,
         ):
@@ -1707,6 +1715,7 @@ class HttpIntegrationTests(unittest.TestCase):
         try:
             with (
                 patch.object(lan_remote, "secure_desktop_active", return_value=False),
+                patch.object(lan_remote, "native_video_requires_compatibility", return_value=True),
                 patch.object(lan_remote, "capture_low_latency_screen", capture),
             ):
                 connection.sendall(
@@ -1741,22 +1750,27 @@ class HttpIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(status, 400)
 
-    def test_screen_stream_keeps_one_mjpeg_connection_across_secure_desktop_transition(self) -> None:
-        secure_state_checks = 0
+        with patch.object(lan_remote, "native_video_requires_compatibility", return_value=False):
+            status, _, data = self.request(
+                "GET",
+                "/screen-stream?monitor=all&fps=60&quality=clear",
+                headers={"X-Remote-Token": "TEST-TEMP-CODE"},
+            )
+        self.assertEqual(status, 409)
+        self.assertIn("锁屏", data.decode("utf-8"))
 
-        def secure_desktop_sequence() -> bool:
-            nonlocal secure_state_checks
-            secure_state_checks += 1
-            return secure_state_checks >= 2
-
-        normal_capture = Mock(return_value=(b"normal-frame", "image/jpeg", 1920, 1080))
+    def test_screen_stream_ends_as_soon_as_secure_desktop_returns_to_normal(self) -> None:
         secure_capture = Mock(return_value=(b"secure-frame", "image/jpeg"))
         connection = socket.create_connection(("127.0.0.1", self.state.port), timeout=3)
         connection.settimeout(3)
         try:
             with (
-                patch.object(lan_remote, "secure_desktop_active", side_effect=secure_desktop_sequence),
-                patch.object(lan_remote, "capture_low_latency_screen", normal_capture),
+                patch.object(
+                    lan_remote,
+                    "native_video_requires_compatibility",
+                    side_effect=[True, True, False],
+                ),
+                patch.object(lan_remote, "secure_desktop_active", return_value=True),
                 patch.object(lan_remote, "capture_secure_desktop", secure_capture),
                 patch.object(lan_remote, "screen_rect", return_value=(0, 0, 1920, 1080)),
             ):
@@ -1765,16 +1779,16 @@ class HttpIntegrationTests(unittest.TestCase):
                     b"Host: 127.0.0.1\r\nConnection: close\r\n\r\n"
                 )
                 response = bytearray()
-                while b"normal-frame" not in response or b"secure-frame" not in response:
+                while b"secure-frame" not in response:
                     response.extend(connection.recv(4096))
+                while connection.recv(4096):
+                    pass
         finally:
             connection.close()
 
         self.assertIn(b" 200 ", response.split(b"\r\n", 1)[0])
-        self.assertIn(b"normal-frame", response)
         self.assertIn(b"secure-frame", response)
-        normal_capture.assert_called_once_with("all", 60, "clear")
-        secure_capture.assert_called_with("all", False, "clear")
+        secure_capture.assert_called_once_with("all", False, "clear")
 
     def test_cursor_stream_is_persistent_authenticated_and_source_aware(self) -> None:
         cursor = {"visible": True, "x": 44, "y": 55, "width": 100, "height": 80}

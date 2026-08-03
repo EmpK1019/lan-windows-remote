@@ -65,7 +65,7 @@ if platform.system() == "Windows":
 
 
 APP_NAME = "Windows LAN Remote"
-APP_VERSION = "1.2.9"
+APP_VERSION = "1.3.0"
 GITHUB_REPOSITORY = "EmpK1019/lan-windows-remote"
 GITHUB_LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPOSITORY}/releases/latest"
 DEFAULT_PORT = 8765
@@ -298,7 +298,10 @@ def native_video_encoder_path() -> Path | None:
 
 
 def video_capabilities() -> list[str]:
-    return [MJPEG_VIDEO_CAPABILITY]
+    capabilities = [MJPEG_VIDEO_CAPABILITY]
+    if native_video_encoder_path() is not None:
+        capabilities.insert(0, NATIVE_VIDEO_CAPABILITY)
+    return capabilities
 
 
 def load_embedded_interface() -> str:
@@ -4374,6 +4377,13 @@ class RemoteHandler(BaseHTTPRequestHandler):
         if quality not in CONTROL_STREAM_QUALITY_OPTIONS:
             json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": "画质档位无效"})
             return
+        if not native_video_requires_compatibility():
+            json_response(
+                self,
+                HTTPStatus.CONFLICT,
+                {"ok": False, "error": "MJPEG 仅用于锁屏与安全桌面"},
+            )
+            return
         try:
             _, _, source_width, source_height = screen_rect(monitor_id)
         except ValueError as exc:
@@ -4404,6 +4414,12 @@ class RemoteHandler(BaseHTTPRequestHandler):
         frame_number = 0
         try:
             while True:
+                # End the compatibility stream as soon as Windows returns to
+                # the ordinary desktop. The controller will reconnect the
+                # native low-latency generation instead of silently keeping a
+                # high-latency MJPEG session alive after unlock.
+                if not native_video_requires_compatibility():
+                    return
                 if frame_number and frame_number % fps_limit == 0:
                     if self.server.state.authenticate(supplied_token, self.client_address[0]) is None:
                         return

@@ -16,8 +16,9 @@ LAN Remote 是一个 Windows 桌面软件，只在局域网内工作。启动后
 - 临时访问码每 30 分钟自动轮换，到期后旧码立即失效
 - 可设置永久访问密码，并在受信任控制端长期免输连接
 - 对方锁屏密码使用 Windows DPAPI 加密保存在控制端；自动解锁会识别锁屏封面、凭据界面与切换状态，只在确认安全时唤醒、逐字输入并提交
-- 普通桌面、Windows 锁屏和 UAC 安全桌面统一使用同一条 MJPEG 画面连接，避免传输源切换导致卡死、黑屏或停留在错误画面
-- 30、60、120 FPS 三档均表示最高上限；MJPEG 按“清晰、均衡、流畅”画质档同步调整分辨率和 JPEG 参数，性能不足时优先保持画质并自动降低实际帧率
+- 普通桌面默认使用 DXGI + D3D11 + Media Foundation H.264 原生低延迟链路；最多保留一个待显示帧和两个待发送访问单元，过期画面直接丢弃
+- Windows 锁屏和 UAC 安全桌面使用独立 MJPEG 兼容画面；解锁后立即结束 MJPEG 并恢复新的原生视频代次
+- 30、60、120 FPS 三档均表示最高上限；“清晰、均衡、流畅”画质档同时控制原生编码质量预算，设备压力过高时优先降低实际帧率而不是积压旧画面
 - 鼠标移动、单击、右键、纵向/横向滚轮以及原始 XBUTTON1/XBUTTON2 侧键
 - 控制画面使用标准箭头光标，不使用十字光标
 - 常用键盘按键与组合键严格按顺序发送；物理键位交给远端当前键盘布局解释，进入控制会话后默认开启键盘操控
@@ -65,13 +66,13 @@ LAN Remote 是一个 Windows 桌面软件，只在局域网内工作。启动后
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-windows-installer.ps1
 ```
 
-构建机需要 Windows 10/11 SDK 和 .NET Framework C# 编译器。生产包不再构建或携带 H.264 视频窗口组件；脚本会执行 DXGI + MJPEG 持续出帧、WebView2 控制窗口、原生输入与鼠标钩子的真实端到端门禁。
+构建机需要 Visual Studio 2022 C++ Build Tools、Windows 10/11 SDK 和 .NET Framework C# 编译器。脚本会编译原生视频编码器与 D3D 解码/渲染组件，并执行 30/60/120 档、锁屏切换恢复、WebView2 宿主、原生输入与鼠标钩子的真实端到端门禁。
 
 构建产物：
 
-- `dist\WindowsLANRemote-1.2.9-portable.zip`：免安装桌面程序（解压后运行其中的 EXE）
-- `dist\WindowsLANRemoteSetup-1.2.9.exe`：管理员安装包
-- `dist\WindowsLANRemoteService-1.2.9.exe`：构建产生的安全桌面服务组件
+- `dist\WindowsLANRemote-1.3.0-portable.zip`：免安装桌面程序（解压后运行其中的 EXE）
+- `dist\WindowsLANRemoteSetup-1.3.0.exe`：管理员安装包
+- `dist\WindowsLANRemoteService-1.3.0.exe`：构建产生的安全桌面服务组件
 
 安装包需要 UAC 管理员确认，安装位置为 `%ProgramFiles%\Windows LAN Remote`。它会创建开始菜单快捷方式、卸载项、专用网络防火墙规则，并注册自动启动的 `WindowsLANRemoteSecureDesktop` LocalSystem 服务。服务只在 `127.0.0.1:8767` 和 `127.0.0.1:8768` 上提供经过本机密钥验证的安全桌面与高权限输入通道，不直接对局域网开放。
 
@@ -86,8 +87,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-windows-
 - Windows 的 Ctrl+Alt+Delete 属于安全注意序列，普通窗口级键盘捕获无法拦截或转发，后续需要单独的安全命令入口。
 - 剪贴板同步当前只传输纯文字；图片、HTML 和文件剪贴板不会同步。
 - 单个远程上传或下载文件限制为 2 GB，暂不支持断点续传。
-- 30、60、120 FPS 都是能力上限，不承诺会话恒定达到；当前 MJPEG 路径以清晰度和稳定性优先，实际值受被控端截图与 JPEG 编码性能、分辨率、桌面变化速度和网络状态限制。
-- “清晰”档最高输出 1920×1200，“均衡”档最高 1600×1000，“流畅”档最高 1280×800；源桌面更小时不会无意义放大。
+- 30、60、120 FPS 都是能力上限，不承诺会话恒定达到；实际值受双方硬件、显示器刷新率、桌面变化速度和网络状态限制。
+- Windows N/KN 缺少 Media Foundation、显卡驱动不兼容或连接旧版被控端时，普通桌面原生视频会明确报错并重试，不会静默停留在高延迟 MJPEG。
 
 ## 安全边界
 

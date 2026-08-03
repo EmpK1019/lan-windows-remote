@@ -110,23 +110,28 @@ namespace WindowsLANRemoteSecureDesktop
                     }
                     StopHelpers();
                 }
-                stopEvent.WaitOne(2000);
+                // Session-change notifications are normally immediate, but
+                // Windows can miss one while the service or desktop helpers
+                // are restarting. Reconcile with WTS twice a second so a
+                // stale "locked" value can never strand the controller on
+                // the secure-desktop compatibility stream after unlock.
+                stopEvent.WaitOne(500);
             }
         }
 
         private void RefreshActiveSessionState()
         {
             int sessionId = unchecked((int)WTSGetActiveConsoleSessionId());
+            bool locked = false;
+            bool known = sessionId != -1 && TryQuerySessionLocked(sessionId, out locked);
             lock (sessionStateLock)
             {
-                if (sessionId == stateSession)
-                {
-                    return;
-                }
-
+                // Do not only refresh when the active session id changes.
+                // Lock and unlock transitions normally happen inside the same
+                // session, and a missed SessionUnlock event previously left
+                // sessionLocked=true indefinitely.
                 stateSession = sessionId;
-                bool locked = false;
-                sessionStateKnown = sessionId != -1 && TryQuerySessionLocked(sessionId, out locked);
+                sessionStateKnown = known;
                 sessionLocked = sessionStateKnown && locked;
             }
         }

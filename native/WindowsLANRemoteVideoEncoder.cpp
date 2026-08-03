@@ -322,7 +322,31 @@ private:
 
 class DesktopCapture {
 public:
-    explicit DesktopCapture(const std::wstring& monitor) {
+    explicit DesktopCapture(const std::wstring& monitor, const bool test_pattern = false) {
+        if (test_pattern) {
+            // The native E2E gate must be runnable from a non-interactive CI
+            // identity, which is intentionally denied Desktop Duplication access.
+            // Production never takes this branch: it is enabled only by the
+            // explicit --test-pattern switch passed by the test server.
+            bounds_ = RECT{0, 0, 1280, 720};
+            width_ = 1280;
+            height_ = 720;
+            composed_.resize(static_cast<std::size_t>(width_) * height_ * 4);
+            for (UINT y = 0; y < height_; ++y) {
+                for (UINT x = 0; x < width_; ++x) {
+                    auto* pixel = composed_.data() +
+                        (static_cast<std::size_t>(y) * width_ + x) * 4;
+                    pixel[0] = static_cast<std::uint8_t>(32 + (x * 96 / width_));
+                    pixel[1] = static_cast<std::uint8_t>(28 + (y * 112 / height_));
+                    pixel[2] = static_cast<std::uint8_t>(48 + ((x + y) * 80 / (width_ + height_)));
+                    pixel[3] = 255;
+                }
+            }
+            bootstrap_pending_ = true;
+            last_dxgi_frame_ = std::chrono::steady_clock::now();
+            std::cerr << "capture_backend=synthetic_test_pattern" << std::endl;
+            return;
+        }
         ComPtr<IDXGIFactory1> factory;
         ThrowIfFailed(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "CreateDXGIFactory1");
         RECT union_rect{LONG_MAX, LONG_MAX, LONG_MIN, LONG_MIN};
@@ -1457,7 +1481,7 @@ int Run(const Options& options) {
     ThrowIfFailed(MFStartup(MF_VERSION, MFSTARTUP_FULL), "MFStartup");
     struct MfGuard { ~MfGuard() { MFShutdown(); } } mf_guard;
 
-    DesktopCapture capture(options.monitor);
+    DesktopCapture capture(options.monitor, options.test_pattern);
     const EncodedSize encoded = SelectEncodedSize(
         capture.width(), capture.height(), options.quality);
     const UINT32 bitrate = BitrateForQuality(options.quality);

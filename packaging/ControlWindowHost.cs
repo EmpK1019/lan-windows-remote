@@ -30,6 +30,7 @@ namespace WindowsLANRemoteControlHost
         [STAThread]
         private static int Main(string[] args)
         {
+            WriteDiagnostic("process_start");
             // Low-level mouse hooks report physical screen coordinates. Keep
             // WinForms/WebView window bounds in that same coordinate space on
             // scaled displays so native input hit-testing remains accurate.
@@ -49,7 +50,23 @@ namespace WindowsLANRemoteControlHost
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new ControlWindow(url));
+            WriteDiagnostic("process_exit");
             return 0;
+        }
+
+        internal static void WriteDiagnostic(string message)
+        {
+            string path = Environment.GetEnvironmentVariable("LAN_REMOTE_CONTROL_HOST_DIAGNOSTIC_LOG");
+            if (String.IsNullOrWhiteSpace(path)) return;
+            try
+            {
+                File.AppendAllText(path, DateTime.UtcNow.ToString("O") + " " + message + Environment.NewLine);
+            }
+            catch
+            {
+                // Diagnostics are opt-in for packaging gates and must never
+                // interfere with a production control window.
+            }
         }
 
         private static bool TryReadUrl(string[] args, out Uri url)
@@ -903,10 +920,8 @@ namespace WindowsLANRemoteControlHost
         private int lastRemoteX;
         private int lastRemoteY;
         private bool nativeTransportFailed;
-        // The production control surface is WebView MJPEG-only.  Keep this
-        // handle at zero so the retired H.264 child window is never created.
         private IntPtr nativeVideoHandle = IntPtr.Zero;
-        private string nativeVideoUnavailableReason = "native H.264 video is disabled";
+        private string nativeVideoUnavailableReason = "native video DLL unavailable";
         private NativeGlassToolbar nativeToolbar;
         private bool nativeOverlayRequestedVisible;
         private NativeResizeGripOverlay nativeResizeGrip;
@@ -1473,6 +1488,7 @@ namespace WindowsLANRemoteControlHost
             {
                 try
                 {
+                    Program.WriteDiagnostic("shown");
                     nativeResizeGrip = new NativeResizeGripOverlay(this);
                     PositionNativeResizeGrip();
                     if (remoteWindow)
@@ -1481,11 +1497,46 @@ namespace WindowsLANRemoteControlHost
                         InitializeKeyboardHook();
                         InitializeMouseHook();
                         StartNativeInputWorker();
+                        Program.WriteDiagnostic("native_input_ready");
+                        try
+                        {
+                            nativeVideoHandle = LANRemoteVideoCreate(Handle);
+                            Program.WriteDiagnostic(nativeVideoHandle == IntPtr.Zero
+                                ? "native_video_create_failed"
+                                : "native_video_ready");
+                            if (nativeVideoHandle == IntPtr.Zero)
+                            {
+                                StringBuilder error = new StringBuilder(1024);
+                                LANRemoteVideoGetLastError(error, error.Capacity);
+                                if (error.Length > 0)
+                                {
+                                    nativeVideoUnavailableReason = error.ToString();
+                                }
+                            }
+                        }
+                        catch (DllNotFoundException ex)
+                        {
+                            nativeVideoHandle = IntPtr.Zero;
+                            nativeVideoUnavailableReason = ex.Message;
+                        }
+                        catch (EntryPointNotFoundException ex)
+                        {
+                            nativeVideoHandle = IntPtr.Zero;
+                            nativeVideoUnavailableReason = ex.Message;
+                        }
+                        catch (BadImageFormatException ex)
+                        {
+                            nativeVideoHandle = IntPtr.Zero;
+                            nativeVideoUnavailableReason = ex.Message;
+                        }
                     }
+                    Program.WriteDiagnostic("browser_initialize_start");
                     await InitializeBrowser();
+                    Program.WriteDiagnostic("browser_initialize_done");
                 }
                 catch (Exception ex)
                 {
+                    Program.WriteDiagnostic("startup_error " + ex.ToString());
                     MessageBox.Show(
                         "The remote control window could not start.\n\n" + ex.Message,
                         "LAN Remote",
@@ -2731,8 +2782,11 @@ namespace WindowsLANRemoteControlHost
             string dataFolder = BrowserDataFolder();
             Directory.CreateDirectory(dataFolder);
 
+            Program.WriteDiagnostic("webview_environment_start " + dataFolder);
             CoreWebView2Environment environment = await CoreWebView2Environment.CreateAsync(null, dataFolder);
+            Program.WriteDiagnostic("webview_environment_ready");
             await browser.EnsureCoreWebView2Async(environment);
+            Program.WriteDiagnostic("webview_control_ready");
             browser.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
             browser.CoreWebView2.Settings.AreDevToolsEnabled = false;
             browser.CoreWebView2.Settings.IsStatusBarEnabled = false;
@@ -2741,12 +2795,23 @@ namespace WindowsLANRemoteControlHost
                 browser.CoreWebView2.Settings.AreBrowserAcceleratorKeysEnabled = false;
             }
             browser.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
+            Program.WriteDiagnostic("webview_bridge_start");
             await browser.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(BridgeScript);
+            Program.WriteDiagnostic("webview_bridge_ready");
             browser.Source = sessionUrl;
+            Program.WriteDiagnostic("webview_source_set " + sessionUrl.ToString());
         }
 
         private string BrowserDataFolder()
         {
+            string overrideFolder = Environment.GetEnvironmentVariable(
+                "LAN_REMOTE_CONTROL_HOST_DATA_FOLDER");
+            if (!String.IsNullOrWhiteSpace(overrideFolder))
+            {
+                return Path.Combine(
+                    Path.GetFullPath(overrideFolder),
+                    remoteWindow ? "Remote" : "Main");
+            }
             return Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "LAN Remote",

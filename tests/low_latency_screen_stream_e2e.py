@@ -14,7 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import lan_remote
-from full_mouse_pipeline_e2e import start_embedded_controller
+from full_mouse_pipeline_e2e import FRAME_SEQUENCE, REMOTE_HEIGHT, REMOTE_WIDTH, start_embedded_controller
 
 
 FRAME_COUNT = 150
@@ -77,6 +77,23 @@ def main() -> int:
     max_p95_frame_interval_ms = 1000 / args.minimum_fps
     lan_remote.set_dpi_awareness()
     lan_remote.configure_win32_signatures()
+    original_compatibility = lan_remote.native_video_requires_compatibility
+    original_secure_desktop_active = lan_remote.secure_desktop_active
+    original_capture_low_latency_screen = lan_remote.capture_low_latency_screen
+    synthetic_frame = {"index": 0}
+
+    def capture_test_frame(*_args: object, **_kwargs: object) -> tuple[bytes, str, int, int]:
+        index = synthetic_frame["index"]
+        synthetic_frame["index"] = index + 1
+        return FRAME_SEQUENCE[index % len(FRAME_SEQUENCE)], "image/jpeg", REMOTE_WIDTH, REMOTE_HEIGHT
+
+    # This gate deliberately measures the secure-desktop compatibility
+    # transport without depending on the workstation's current lock state or
+    # an installed service's stale state file. The secure helper itself has a
+    # separate protocol gate and cannot be screen-grabbed by isolated CI.
+    lan_remote.native_video_requires_compatibility = lambda: True
+    lan_remote.secure_desktop_active = lambda: False
+    lan_remote.capture_low_latency_screen = capture_test_frame
     server = start_embedded_controller()
     token = server.state.create_session_token({"auth_method": "temporary"})
     cursor_arrivals: list[float] = []
@@ -177,6 +194,9 @@ def main() -> int:
         server.shutdown()
         server.server_close()
         lan_remote.LOW_LATENCY_CAPTURE.close()
+        lan_remote.native_video_requires_compatibility = original_compatibility
+        lan_remote.secure_desktop_active = original_secure_desktop_active
+        lan_remote.capture_low_latency_screen = original_capture_low_latency_screen
 
 
 if __name__ == "__main__":
