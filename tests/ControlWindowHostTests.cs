@@ -501,7 +501,7 @@ internal static class ControlWindowHostTests
             string fpsCaption = Convert.ToString(fpsButton.GetType().GetProperty("Caption").GetValue(fpsButton, null));
             Font fpsFont = (Font)fpsButton.GetType().GetProperty("Font").GetValue(fpsButton, null);
             if (!String.Equals(fpsCaption, "120 FPS", StringComparison.Ordinal) ||
-                !fpsFont.Name.Equals("Noto Sans SC", StringComparison.OrdinalIgnoreCase) ||
+                !fpsFont.OriginalFontName.Equals("Noto Sans SC", StringComparison.OrdinalIgnoreCase) ||
                 fpsFont.Size < 11.1f ||
                 fpsFont.Bold ||
                 ((Control)fpsButton).Width != 58 ||
