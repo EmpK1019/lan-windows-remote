@@ -32,6 +32,8 @@ internal static class ControlWindowHostTests
             TestBorderlessResizeHitTesting(assembly);
             TestCloseToTray(assembly);
             TestKeyboardCaptureSurface(assembly);
+            TestMacShortcutTranslator(assembly);
+            TestShortcutSessionConfiguration(assembly);
             TestMouseCaptureMappings(assembly);
             TestFillModeMouseMapping(assembly);
             TestNativeGlassToolbar(assembly);
@@ -381,6 +383,120 @@ internal static class ControlWindowHostTests
             bool enabledWithoutHook = (bool)setCapture.Invoke(remoteWindow, new object[] { true });
             if (enabledWithoutHook)
                 throw new InvalidOperationException("Keyboard capture enabled without an installed hook.");
+        }
+    }
+
+    private static void TestMacShortcutTranslator(Assembly assembly)
+    {
+        Type type = assembly.GetType("WindowsLANRemoteControlHost.MacShortcutTranslator", true);
+        object translator = Activator.CreateInstance(type);
+        MethodInfo forward = type.GetMethod("Forward");
+        List<string> events = new List<string>();
+        Action<uint, bool, bool> record = delegate(uint scan, bool extended, bool down)
+        {
+            events.Add((extended ? "E" : "") + scan.ToString("X2") + (down ? "+" : "-"));
+        };
+        Action<int, bool> key = delegate(int code, bool down)
+        {
+            forward.Invoke(translator, new object[] { (uint)(code & 255), (code & 256) != 0, down, false, record });
+        };
+        Action<string> check = delegate(string expected)
+        {
+            string observed = String.Join(" ", events.ToArray());
+            if (observed != expected)
+                throw new InvalidOperationException("Mac shortcuts: " + observed + " (expected " + expected + ")");
+            events.Clear();
+        };
+
+        // A vendor macro emits the same physical chord as a keyboard. Include
+        // a repeat, shift, a digit, punctuation, and a right-hand modifier.
+        foreach (int character in new[] { 0x2E, 0x19, 0x02, 0x1B, 0x35 })
+        {
+            key(0x11D, true); key(0x2A, true);
+            key(character, true); key(character, true); key(character, false);
+            key(0x2A, false); key(0x11D, false);
+            string hex = character.ToString("X2");
+            check("2A+ E5B+ " + hex + "+ " + hex + "+ " + hex + "- 2A- E5B-");
+        }
+        key(0x1D, true); key(0x0F, true); key(0x0F, false); key(0x1D, false);
+        check("1D+ 0F+ 0F- 1D-");
+        key(0x1D, true); key(0x38, true); key(0x2E, true); key(0x2E, false);
+        key(0x38, false); key(0x1D, false);
+        check("1D+ 38+ 2E+ 2E- 38- 1D-");
+        key(0x15B, true); key(0x26, true); key(0x26, false); key(0x15B, false);
+        check("E5B+ 26+ 26- E5B-");
+        key(0x1D, true); key(0x1D, false);
+        check("1D+ 1D-");
+        // Keep Control for mouse gestures and a following non-printable chord.
+        key(0x1D, true); key(0x2E, true); key(0x2E, false);
+        type.GetMethod("BeforeMouseAction").Invoke(translator, new object[] { record });
+        key(0x148, true); key(0x148, false); key(0x1D, false);
+        check("E5B+ 2E+ 2E- E5B- 1D+ E48+ E48- 1D-");
+        key(0x1D, true);
+        type.GetMethod("Clear").Invoke(translator, null);
+        key(0x1D, false); key(0x2E, true); key(0x2E, false);
+        check("2E+ 2E-");
+    }
+
+    private static void TestShortcutSessionConfiguration(Assembly assembly)
+    {
+        Type host = RequiredType(assembly, "WindowsLANRemoteControlHost.ControlWindow");
+        BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+        MethodInfo configure = host.GetMethod("ConfigureNativeInput", instance);
+        MethodInfo key = host.GetMethod("ForwardNativeKey", instance);
+        FieldInfo capture = host.GetField("keyboardCaptureEnabled", instance);
+        ConstructorInfo ctor = host.GetConstructor(instance | BindingFlags.Public, null, new[] { typeof(Uri) }, null);
+        using (Form window = (Form)ctor.Invoke(new object[] { new Uri("http://127.0.0.1:8765/?remote=1") }))
+        {
+            Dictionary<string, object> options = new Dictionary<string, object> {
+                { "enabled", true }, { "endpoint", "http://127.0.0.1:8765/input" },
+                { "token", "test-session-token-for-bindings" }, { "keyboard_enabled", true }
+            };
+            Action<uint, bool> send = delegate(uint scan, bool down) {
+                key.Invoke(window, new object[] { scan, false, down });
+            };
+            object queue = host.GetField("nativeInputQueue", instance).GetValue(window);
+            Action<string> check = delegate(string expected) {
+                List<string> events = new List<string>();
+                foreach (object message in (System.Collections.IEnumerable)queue)
+                {
+                    Dictionary<string, object> payload = (Dictionary<string, object>)
+                        message.GetType().GetField("Payload").GetValue(message);
+                    events.Add(((bool)payload["extended"] ? "E" : "") +
+                        ((int)payload["scan_code"]).ToString("X2") +
+                        ((string)payload["type"] == "native_key_down" ? "+" : "-"));
+                }
+                string observed = String.Join(" ", events.ToArray());
+                if (observed != expected) throw new InvalidOperationException("Host key sequence: " + observed);
+                queue.GetType().GetMethod("Clear").Invoke(queue, null);
+            };
+            foreach (int mode in new[] { 0, 1, 2 })
+            {
+                options["target_macos"] = mode != 0;
+                options["translate_shortcuts"] = mode != 1;
+                configure.Invoke(window, new object[] { options });
+                // Exercise the captured-event entry point without installing any OS hooks.
+                capture.SetValue(window, true);
+                send(0x1D, true); send(0x2E, true); send(0x2E, false); send(0x1D, false);
+                check(mode == 2 ? "E5B+ 2E+ 2E- E5B-" : "1D+ 2E+ 2E- 1D-");
+            }
+            send(0x1D, true); send(0x2E, true); send(0x2E, false);
+            options["translate_shortcuts"] = false;
+            configure.Invoke(window, new object[] { options });
+            check("E5B+ 2E+ 2E- E5B-");
+
+            // Back pressure can drop repeats, but never the matching key-up
+            // for a down that already entered the ordered transport.
+            capture.SetValue(window, true);
+            for (int i = 0; i < 530; i++) send(0x1D, true);
+            send(0x1D, false);
+            int count = (int)queue.GetType().GetProperty("Count").GetValue(queue, null);
+            if (count != 513) throw new InvalidOperationException("Full input queue dropped a required release.");
+            object last = null;
+            foreach (object message in (System.Collections.IEnumerable)queue) last = message;
+            var lastPayload = (Dictionary<string, object>)last.GetType().GetField("Payload").GetValue(last);
+            if ((string)lastPayload["type"] != "native_key_up")
+                throw new InvalidOperationException("Required release is not last in the full queue.");
         }
     }
 

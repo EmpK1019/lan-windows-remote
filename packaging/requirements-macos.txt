@@ -1,0 +1,8 @@
+Pillow==12.3.0
+pywebview==6.1
+pyobjc-framework-CoreMedia==12.2.2
+pyobjc-framework-libdispatch==12.2.2
+pyobjc-framework-Quartz==12.2.2
+pyobjc-framework-ScreenCaptureKit==12.2.2
+pyobjc-framework-Security==12.2.2
+pyobjc-framework-WebKit==12.2.2

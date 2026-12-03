@@ -1,10 +1,6 @@
 #!/usr/bin/env python3
 """
-LAN-only Windows remote control MVP.
-
-Run this on the Windows PC that you own or are explicitly allowed to control.
-Open the printed LAN URL from another device on the same network and enter the
-one-time access code shown in this console.
+Authorized remote desktop for macOS and Windows devices on the same LAN.
 """
 
 from __future__ import annotations
@@ -41,31 +37,46 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, urlparse
 from urllib.request import Request, urlopen
 
-import tkinter as tk
-from tkinter import messagebox, simpledialog, ttk
+from PIL import Image
 
-from PIL import Image, ImageTk
-import webview
+IS_MACOS = sys.platform == "darwin"
+IS_WINDOWS = sys.platform == "win32"
 
-try:
-    import dxcam
-    import numpy as np
-except ImportError:  # Source checkouts retain the GDI fallback until dependencies are installed.
-    dxcam = None
-    np = None
-
-try:
-    import simplejpeg
-except ImportError:  # Development source checkouts can still use Pillow.
-    simplejpeg = None
-
-if platform.system() == "Windows":
+if IS_WINDOWS:
+    # The WebView2 host in the portable distribution runs without Tk.
+    try:
+        import tkinter as tk
+        from tkinter import messagebox, simpledialog, ttk
+        from PIL import ImageTk
+    except ImportError:
+        tk = None
     from ctypes import wintypes
     import winreg
+    from windows_abi import (
+        BITMAPINFO, BITMAPINFOHEADER, CURSORINFO, DATA_BLOB, ENCODER_PARAMETER,
+        ENCODER_PARAMETERS, GDIPLUS_STARTUP_INPUT, GUID, ICONINFO, INPUT,
+        JPEG_CLSID, JPEG_QUALITY_GUID, KEYBDINPUT, MONITORENUMPROC,
+        MONITORINFOEXW, MOUSEINPUT, RECT, WTSINFOEX,
+    )
+    try:
+        import dxcam
+        import numpy as np
+    except ImportError:
+        dxcam = np = None
+    try:
+        import simplejpeg
+    except ImportError:
+        simplejpeg = None
+else:
+    tk = dxcam = np = simplejpeg = None
+
+if IS_MACOS:
+    import macos_backend
+    from macos_keychain import KeychainVault
 
 
-APP_NAME = "Windows LAN Remote"
-APP_VERSION = "1.3.0"
+APP_NAME = "LAN Remote" if IS_MACOS else "Windows LAN Remote"
+APP_VERSION = "1.4.0"
 GITHUB_REPOSITORY = "EmpK1019/lan-windows-remote"
 GITHUB_LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPOSITORY}/releases/latest"
 DEFAULT_PORT = 8765
@@ -101,6 +112,8 @@ NATIVE_VIDEO_FLAG_KEYFRAME = 0x0001
 NATIVE_VIDEO_FLAG_CODEC_CONFIG = 0x0002
 NATIVE_VIDEO_CAPABILITY = "native_h264_v1"
 MJPEG_VIDEO_CAPABILITY = "mjpeg_v1"
+DESKTOP_MJPEG_CAPABILITY = "mjpeg_desktop_v1"
+VIDEO_CAPABILITIES = {MJPEG_VIDEO_CAPABILITY, DESKTOP_MJPEG_CAPABILITY, NATIVE_VIDEO_CAPABILITY}
 NATIVE_VIDEO_MESSAGE_TYPES = frozenset(
     {
         NATIVE_VIDEO_MESSAGE_STREAM_CONFIG,
@@ -146,6 +159,7 @@ LOCAL_DESKTOP_PATHS = frozenset(
         "/api/update",
         "/api/update/install",
         "/api/native/clipboard",
+        "/api/macos/permission",
         "/api/native/credentials",
         "/api/native/try-auto-unlock",
     }
@@ -286,6 +300,8 @@ def application_path(*parts: str) -> Path:
 
 
 def native_video_encoder_path() -> Path | None:
+    if not IS_WINDOWS:
+        return None
     candidates = [
         application_path("WindowsLANRemoteVideoEncoder.exe"),
         Path(sys.executable).resolve().parent / "WindowsLANRemoteVideoEncoder.exe",
@@ -298,7 +314,7 @@ def native_video_encoder_path() -> Path | None:
 
 
 def video_capabilities() -> list[str]:
-    capabilities = [MJPEG_VIDEO_CAPABILITY]
+    capabilities = [MJPEG_VIDEO_CAPABILITY, DESKTOP_MJPEG_CAPABILITY]
     if native_video_encoder_path() is not None:
         capabilities.insert(0, NATIVE_VIDEO_CAPABILITY)
     return capabilities
@@ -313,10 +329,6 @@ def load_embedded_interface() -> str:
 
 
 INDEX_HTML = load_embedded_interface()
-
-
-class DATA_BLOB(ctypes.Structure):
-    _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_ubyte))]
 
 
 def dpapi_protect(value: str) -> str:
@@ -384,11 +396,20 @@ def dpapi_unprotect(value: str) -> str:
         ctypes.windll.kernel32.LocalFree(data_out.pbData)
 
 
+def settings_directory() -> Path:
+    base = Path.home() / "Library" / "Application Support" if IS_MACOS else Path.home()
+    return Path(os.environ.get("APPDATA", base)) / "LAN Remote"
+
+
+def local_os_name() -> str:
+    return f"macOS {platform.mac_ver()[0]}" if IS_MACOS else f"Windows {platform.release()}"
+
+
 class CredentialVault:
     """Per-user DPAPI-protected credentials used only by the WebView shell."""
 
     def __init__(self) -> None:
-        self.path = Path(os.environ.get("APPDATA", Path.home())) / "LAN Remote" / "credentials.json"
+        self.path = settings_directory() / "credentials.json"
         self._lock = threading.Lock()
 
     @staticmethod
@@ -479,7 +500,7 @@ class DiscoveryRegistry:
             "video_capabilities": [
                 capability
                 for capability in payload.get("video_capabilities", [])
-                if capability in {NATIVE_VIDEO_CAPABILITY, MJPEG_VIDEO_CAPABILITY}
+                if capability in VIDEO_CAPABILITIES
             ]
             if isinstance(payload.get("video_capabilities"), list)
             else [],
@@ -517,18 +538,19 @@ class SettingsStore:
         "remember_codes": True,
         "launch_at_login": False,
         "start_maximized": False,
-        "close_to_tray": True,
+        "translate_shortcuts": True,
+        "close_to_tray": IS_WINDOWS,
         "lock_remote_on_disconnect": False,
         "reduce_motion": False,
-        "auto_check_updates": True,
-        "auto_install_updates": True,
-        "secure_desktop_enabled": True,
+        "auto_check_updates": IS_WINDOWS,
+        "auto_install_updates": IS_WINDOWS,
+        "secure_desktop_enabled": IS_WINDOWS,
         "permanent_password_salt": "",
         "permanent_password_hash": "",
     }
 
     def __init__(self) -> None:
-        base = Path(os.environ.get("APPDATA", Path.home())) / "LAN Remote"
+        base = settings_directory()
         self.path = base / "settings.json"
         self.values = dict(self.DEFAULTS)
         try:
@@ -548,6 +570,7 @@ class SettingsStore:
             "remember_codes",
             "launch_at_login",
             "start_maximized",
+            "translate_shortcuts",
             "close_to_tray",
             "lock_remote_on_disconnect",
             "reduce_motion",
@@ -647,6 +670,8 @@ class SettingsStore:
     def public_values(self, state: "ServerState") -> dict[str, Any]:
         access_code, expires_at = state.temporary_access_code()
         return {
+            "platform": "macOS" if IS_MACOS else "Windows",
+            "permissions": macos_backend.permissions() if IS_MACOS else {},
             "device_name": state.device_name,
             "access_code": access_code,
             "access_code_expires_at": int(expires_at * 1000),
@@ -659,6 +684,7 @@ class SettingsStore:
             "remember_codes": bool(self.values["remember_codes"]),
             "launch_at_login": startup_enabled(),
             "start_maximized": bool(self.values["start_maximized"]),
+            "translate_shortcuts": bool(self.values["translate_shortcuts"]),
             "close_to_tray": bool(self.values["close_to_tray"]),
             "lock_remote_on_disconnect": bool(self.values["lock_remote_on_disconnect"]),
             "reduce_motion": bool(self.values["reduce_motion"]),
@@ -677,6 +703,8 @@ def startup_command() -> str:
 
 
 def startup_enabled() -> bool:
+    if not IS_WINDOWS:
+        return False
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as key:
             value, _ = winreg.QueryValueEx(key, "LAN Remote")
@@ -686,6 +714,10 @@ def startup_enabled() -> bool:
 
 
 def set_startup_enabled(enabled: bool) -> None:
+    if not IS_WINDOWS:
+        if enabled:
+            raise OSError("请在 Mac 系统设置的登录项中添加 LAN Remote")
+        return
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as key:
         if enabled:
             winreg.SetValueEx(key, "LAN Remote", 0, winreg.REG_SZ, startup_command())
@@ -708,6 +740,7 @@ class ServerState:
     port: int
     registry: DiscoveryRegistry
     settings: SettingsStore
+    settings_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     token_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     permanent_auth_cache: dict[str, tuple[str, float]] = field(default_factory=dict, repr=False)
     permanent_auth_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
@@ -734,6 +767,65 @@ class ServerState:
     update_install_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     remote_pointer_target: tuple[str, float, float, float] | None = field(default=None, repr=False)
     remote_pointer_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    held_windows_inputs: dict[tuple, dict[str, Any]] = field(default_factory=dict, repr=False)
+    last_remote_input_at: float = 0.0
+    input_closed: bool = False
+
+    def set_view_only(self, enabled: bool) -> None:
+        with REMOTE_INPUT_DISPATCH_LOCK:
+            if enabled and not self.view_only:
+                self.release_inputs_locked()
+            self.view_only = enabled
+
+    def release_inputs_locked(self) -> None:
+        # Session lifecycle takes active_remote_session_lock before the input
+        # lock. The input dispatcher never acquires the session lifecycle lock.
+        self.last_remote_input_at = 0.0
+        if IS_MACOS:
+            macos_backend.release_input()
+        elif self.held_windows_inputs:
+            # Unwind in reverse press order so letters come up before their
+            # held modifiers. A secure transition ends ordinary desktop state.
+            releases = list(reversed(self.held_windows_inputs.values()))
+            self.held_windows_inputs.clear()
+            for release in releases:
+                try:
+                    if secure_desktop_active() or current_session_locked():
+                        break
+                    if release["type"] == "mouse_up":
+                        cursor = desktop_cursor_payload("all")
+                        if cursor["x"] < 0 or cursor["y"] < 0:
+                            send_mouse_button("up", int(release.get("button", 0)))
+                            continue
+                        release.update(monitor="all", x=cursor["x"], y=cursor["y"])
+                    if not try_send_elevated_input(release):
+                        handle_remote_input(release)
+                except (OSError, RuntimeError, ValueError):
+                    continue
+
+    def record_windows_input(self, payload: dict[str, Any]) -> None:
+        kind = payload["type"]
+        if kind in ("mouse_down", "mouse_up"):
+            identity = ("mouse", payload.get("button", 0))
+        elif kind in ("key_down", "key_up"):
+            code = payload.get("code", "")
+            vk = key_to_vk(payload.get("key", ""), code)
+            if vk is None:
+                return
+            identity = ("vk", vk, code in EXTENDED_KEY_CODES)
+        elif kind in ("native_key_down", "native_key_up"):
+            identity = ("scan", payload["scan_code"], payload.get("extended", False))
+        else:
+            return
+        if kind.endswith("_up"):
+            self.held_windows_inputs.pop(identity, None)
+        elif identity not in self.held_windows_inputs and not current_session_locked():
+            release = {"type": kind.removesuffix("down") + "up"}
+            for name in ("key", "code", "scan_code", "extended", "button"):
+                if name in payload:
+                    release[name] = payload[name]
+            self.held_windows_inputs[identity] = release
 
     def note_remote_pointer(self, payload: dict[str, Any]) -> None:
         if not str(payload.get("type", "")).startswith("mouse_"):
@@ -983,13 +1075,23 @@ class ServerState:
             "elapsed_seconds": max(0, int(now - session["started_at"])),
         }
 
+    def _clear_active_session(self) -> None:
+        with REMOTE_INPUT_DISPATCH_LOCK:
+            self.release_inputs_locked()
+        self.active_remote_session = None
+
     def remote_session_status(self) -> dict[str, Any]:
         now = time.time()
         with self.active_remote_session_lock:
             session = self.active_remote_session
             if session is not None and now - float(session["last_seen"]) > ACTIVE_REMOTE_SESSION_TTL_SECONDS:
-                self.active_remote_session = None
+                self._clear_active_session()
                 session = None
+            elif session is None and self.last_remote_input_at:
+                # Legacy clients can operate without starting a heartbeat.
+                with REMOTE_INPUT_DISPATCH_LOCK:
+                    if self.last_remote_input_at and time.monotonic() - self.last_remote_input_at > ACTIVE_REMOTE_SESSION_TTL_SECONDS:
+                        self.release_inputs_locked()
             return self._public_remote_session(session, now)
 
     def touch_remote_session(
@@ -1010,7 +1112,7 @@ class ServerState:
             session = self.active_remote_session
             if session is not None and now - float(session["last_seen"]) > ACTIVE_REMOTE_SESSION_TTL_SECONDS:
                 session = None
-                self.active_remote_session = None
+                self._clear_active_session()
             if session is not None and session["session_id"] != session_id:
                 return False, self._public_remote_session(session, now)
             if session is None:
@@ -1035,13 +1137,8 @@ class ServerState:
         with self.active_remote_session_lock:
             if self.active_remote_session is None or self.active_remote_session["session_id"] != session_id:
                 return False
-            self.active_remote_session = None
+            self._clear_active_session()
             return True
-
-
-def require_windows() -> None:
-    if platform.system() != "Windows":
-        raise SystemExit("This MVP controls Windows PCs and must be run on Windows.")
 
 
 def set_dpi_awareness() -> None:
@@ -1051,7 +1148,45 @@ def set_dpi_awareness() -> None:
         pass
 
 
+_mac_interfaces_lock = threading.Lock()
+_mac_interfaces_checked = float("-inf")
+_mac_interfaces: tuple[tuple[str, str], ...] = ()
+
+
+def mac_broadcast_interfaces() -> tuple[tuple[str, str], ...]:
+    """Read IPv4/broadcast pairs from active links, including non-/24 networks."""
+    global _mac_interfaces_checked, _mac_interfaces
+    with _mac_interfaces_lock:
+        now = time.monotonic()
+        if now - _mac_interfaces_checked < 5:
+            return _mac_interfaces
+        try:
+            listing = subprocess.check_output(
+                ["/sbin/ifconfig", "-a", "inet"], text=True, timeout=2,
+                stderr=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.SubprocessError):
+            listing = ""
+        active = False
+        addresses = []
+        for line in listing.splitlines():
+            if line and not line[0].isspace():
+                flags = re.search(r"<([^>]*)>", line)
+                active = bool(flags and {"UP", "BROADCAST"}.issubset(flags[1].split(",")))
+            elif active:
+                match = re.search(r"\binet ([\d.]+) netmask \S+ broadcast ([\d.]+)", line)
+                if match:
+                    addresses.append((match[1], match[2]))
+        _mac_interfaces_checked = now
+        _mac_interfaces = tuple(addresses)
+        return _mac_interfaces
+
+
 def get_lan_ips() -> list[str]:
+    if IS_MACOS:
+        interfaces = mac_broadcast_interfaces()
+        if interfaces:
+            return [ip for ip, _ in interfaces]
     ips: list[str] = []
 
     def add_ip(value: str) -> None:
@@ -1361,11 +1496,12 @@ class DiscoveryService:
             sock.close()
 
     def _advertise(self) -> None:
-        targets = {"255.255.255.255"}
-        for ip in get_lan_ips():
-            parts = ip.split(".")
-            if len(parts) == 4:
-                targets.add(".".join((*parts[:3], "255")))
+        default_targets = {"255.255.255.255"}
+        if not IS_MACOS:
+            for ip in get_lan_ips():
+                parts = ip.split(".")
+                if len(parts) == 4:
+                    default_targets.add(".".join((*parts[:3], "255")))
 
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
@@ -1383,7 +1519,7 @@ class DiscoveryService:
                             "id": self.device_id,
                             "name": device_name,
                             "port": self.service_port,
-                            "os": f"Windows {platform.release()}",
+                            "os": local_os_name(),
                             "view_only": view_only,
                             "busy": bool(remote_status.get("active", False)),
                             "busy_mode": remote_status.get("mode", "control"),
@@ -1393,6 +1529,9 @@ class DiscoveryService:
                         ensure_ascii=False,
                         separators=(",", ":"),
                     ).encode("utf-8")
+                    targets = default_targets
+                    if IS_MACOS:
+                        targets = default_targets.union(broadcast for _, broadcast in mac_broadcast_interfaces())
                     for target in targets:
                         try:
                             sock.sendto(payload, (target, self.discovery_port))
@@ -1485,186 +1624,6 @@ def text_response(handler: BaseHTTPRequestHandler, status: int, payload: str, co
     handler.wfile.write(data)
 
 
-class BITMAPINFOHEADER(ctypes.Structure):
-    _fields_ = [
-        ("biSize", wintypes.DWORD),
-        ("biWidth", wintypes.LONG),
-        ("biHeight", wintypes.LONG),
-        ("biPlanes", wintypes.WORD),
-        ("biBitCount", wintypes.WORD),
-        ("biCompression", wintypes.DWORD),
-        ("biSizeImage", wintypes.DWORD),
-        ("biXPelsPerMeter", wintypes.LONG),
-        ("biYPelsPerMeter", wintypes.LONG),
-        ("biClrUsed", wintypes.DWORD),
-        ("biClrImportant", wintypes.DWORD),
-    ]
-
-
-class BITMAPINFO(ctypes.Structure):
-    _fields_ = [
-        ("bmiHeader", BITMAPINFOHEADER),
-        ("bmiColors", wintypes.DWORD * 3),
-    ]
-
-
-class RECT(ctypes.Structure):
-    _fields_ = [
-        ("left", wintypes.LONG),
-        ("top", wintypes.LONG),
-        ("right", wintypes.LONG),
-        ("bottom", wintypes.LONG),
-    ]
-
-
-class CURSORINFO(ctypes.Structure):
-    _fields_ = [
-        ("cbSize", wintypes.DWORD),
-        ("flags", wintypes.DWORD),
-        ("hCursor", wintypes.HANDLE),
-        ("ptScreenPos", wintypes.POINT),
-    ]
-
-
-class ICONINFO(ctypes.Structure):
-    _fields_ = [
-        ("fIcon", wintypes.BOOL),
-        ("xHotspot", wintypes.DWORD),
-        ("yHotspot", wintypes.DWORD),
-        ("hbmMask", wintypes.HBITMAP),
-        ("hbmColor", wintypes.HBITMAP),
-    ]
-
-
-class MONITORINFOEXW(ctypes.Structure):
-    _fields_ = [
-        ("cbSize", wintypes.DWORD),
-        ("rcMonitor", RECT),
-        ("rcWork", RECT),
-        ("dwFlags", wintypes.DWORD),
-        ("szDevice", wintypes.WCHAR * 32),
-    ]
-
-
-MONITORENUMPROC = ctypes.WINFUNCTYPE(
-    wintypes.BOOL,
-    wintypes.HANDLE,
-    wintypes.HDC,
-    ctypes.POINTER(RECT),
-    wintypes.LPARAM,
-)
-
-
-class GUID(ctypes.Structure):
-    _fields_ = [
-        ("Data1", wintypes.DWORD),
-        ("Data2", wintypes.WORD),
-        ("Data3", wintypes.WORD),
-        ("Data4", ctypes.c_ubyte * 8),
-    ]
-
-
-class ENCODER_PARAMETER(ctypes.Structure):
-    _fields_ = [
-        ("Guid", GUID),
-        ("NumberOfValues", wintypes.ULONG),
-        ("Type", wintypes.ULONG),
-        ("Value", ctypes.c_void_p),
-    ]
-
-
-class ENCODER_PARAMETERS(ctypes.Structure):
-    _fields_ = [
-        ("Count", wintypes.UINT),
-        ("Parameter", ENCODER_PARAMETER * 1),
-    ]
-
-
-class MOUSEINPUT(ctypes.Structure):
-    _fields_ = [
-        ("dx", wintypes.LONG),
-        ("dy", wintypes.LONG),
-        ("mouseData", wintypes.DWORD),
-        ("dwFlags", wintypes.DWORD),
-        ("time", wintypes.DWORD),
-        ("dwExtraInfo", ctypes.c_size_t),
-    ]
-
-
-class KEYBDINPUT(ctypes.Structure):
-    _fields_ = [
-        ("wVk", wintypes.WORD),
-        ("wScan", wintypes.WORD),
-        ("dwFlags", wintypes.DWORD),
-        ("time", wintypes.DWORD),
-        ("dwExtraInfo", ctypes.c_size_t),
-    ]
-
-
-class HARDWAREINPUT(ctypes.Structure):
-    _fields_ = [("uMsg", wintypes.DWORD), ("wParamL", wintypes.WORD), ("wParamH", wintypes.WORD)]
-
-
-class INPUT_UNION(ctypes.Union):
-    _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
-
-
-class INPUT(ctypes.Structure):
-    _anonymous_ = ("value",)
-    _fields_ = [("type", wintypes.DWORD), ("value", INPUT_UNION)]
-
-
-class WTSINFOEX_LEVEL1(ctypes.Structure):
-    _fields_ = [
-        ("SessionId", wintypes.ULONG),
-        ("SessionState", ctypes.c_int),
-        ("SessionFlags", wintypes.LONG),
-        ("WinStationName", wintypes.WCHAR * 33),
-        ("UserName", wintypes.WCHAR * 21),
-        ("DomainName", wintypes.WCHAR * 18),
-        ("LogonTime", ctypes.c_longlong),
-        ("ConnectTime", ctypes.c_longlong),
-        ("DisconnectTime", ctypes.c_longlong),
-        ("LastInputTime", ctypes.c_longlong),
-        ("CurrentTime", ctypes.c_longlong),
-        ("IncomingBytes", wintypes.DWORD),
-        ("OutgoingBytes", wintypes.DWORD),
-        ("IncomingFrames", wintypes.DWORD),
-        ("OutgoingFrames", wintypes.DWORD),
-        ("IncomingCompressedBytes", wintypes.DWORD),
-        ("OutgoingCompressedBytes", wintypes.DWORD),
-    ]
-
-
-class WTSINFOEX_LEVEL(ctypes.Union):
-    _fields_ = [("Level1", WTSINFOEX_LEVEL1)]
-
-
-class WTSINFOEX(ctypes.Structure):
-    _fields_ = [("Level", wintypes.DWORD), ("Data", WTSINFOEX_LEVEL)]
-
-
-class GDIPLUS_STARTUP_INPUT(ctypes.Structure):
-    _fields_ = [
-        ("GdiplusVersion", wintypes.UINT),
-        ("DebugEventCallback", ctypes.c_void_p),
-        ("SuppressBackgroundThread", wintypes.BOOL),
-        ("SuppressExternalCodecs", wintypes.BOOL),
-    ]
-
-
-JPEG_CLSID = GUID(
-    0x557CF401,
-    0x1A04,
-    0x11D3,
-    (ctypes.c_ubyte * 8)(0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E),
-)
-JPEG_QUALITY_GUID = GUID(
-    0x1D5BE4B5,
-    0xFA4A,
-    0x452D,
-    (ctypes.c_ubyte * 8)(0x9C, 0xDD, 0x5D, 0xB3, 0x51, 0x05, 0xE7, 0xEB),
-)
 JPEG_QUALITY = 82
 ENCODER_PARAMETER_VALUE_TYPE_LONG = 4
 # A 120 Hz Desktop Duplication producer can consume enough memory bandwidth on
@@ -1898,6 +1857,8 @@ def configure_win32_signatures() -> None:
 
 
 def virtual_screen_rect() -> tuple[int, int, int, int]:
+    if IS_MACOS:
+        return macos_backend.screen_rect()
     user32 = ctypes.windll.user32
     left = user32.GetSystemMetrics(76)
     top = user32.GetSystemMetrics(77)
@@ -1911,6 +1872,8 @@ def virtual_screen_rect() -> tuple[int, int, int, int]:
 
 
 def enumerate_monitors() -> list[dict[str, Any]]:
+    if IS_MACOS:
+        return macos_backend.enumerate_monitors()
     monitors: list[dict[str, Any]] = []
 
     @MONITORENUMPROC
@@ -1977,6 +1940,8 @@ def monitor_payload() -> list[dict[str, Any]]:
 
 def current_desktop_wallpaper_path() -> Path | None:
     """Return the active wallpaper file, never a screenshot of the desktop."""
+    if IS_MACOS:
+        return macos_backend.desktop_wallpaper_path()
     buffer = ctypes.create_unicode_buffer(32768)
     if ctypes.windll.user32.SystemParametersInfoW(0x0073, len(buffer), buffer, 0) and buffer.value:
         candidate = Path(os.path.expandvars(buffer.value)).expanduser()
@@ -2025,7 +1990,7 @@ def desktop_background_image() -> tuple[bytes, str]:
         except (OSError, ValueError) as exc:
             raise ValueError("当前桌面背景图片无法读取") from exc
 
-    color = int(ctypes.windll.user32.GetSysColor(1))
+    color = 0x262220 if IS_MACOS else int(ctypes.windll.user32.GetSysColor(1))
     red, green, blue = color & 0xFF, (color >> 8) & 0xFF, (color >> 16) & 0xFF
     output = io.BytesIO()
     Image.new("RGB", (16, 9), (red, green, blue)).save(output, format="PNG")
@@ -2174,6 +2139,8 @@ def desktop_cursor_payload(
     monitor_id: str = "all",
     bounds: tuple[int, int, int, int] | None = None,
 ) -> dict[str, Any]:
+    if IS_MACOS:
+        return macos_backend.desktop_cursor_payload(monitor_id, bounds)
     left, top, width, height = bounds or screen_rect(monitor_id)
     cursor = CURSORINFO()
     cursor.cbSize = ctypes.sizeof(CURSORINFO)
@@ -2464,6 +2431,8 @@ def capture_screen_image(
     max_width: int | None = None,
     max_height: int | None = None,
 ) -> tuple[bytes, str]:
+    if IS_MACOS:
+        return macos_backend.capture_screen_jpeg(monitor_id, include_cursor, jpeg_quality, max_width, max_height), "image/jpeg"
     try:
         return (
             capture_screen_jpeg(
@@ -2484,6 +2453,11 @@ def capture_low_latency_screen(
     fps_limit: int = LOW_LATENCY_STREAM_FPS,
     quality: str = "clear",
 ) -> tuple[bytes, str, int, int]:
+    if IS_MACOS:
+        max_width, max_height, jpeg_quality, _ = mjpeg_quality_profile(quality)
+        data = macos_backend.capture_screen_jpeg(monitor_id, False, jpeg_quality, max_width, max_height)
+        _, _, width, height = screen_rect(monitor_id)
+        return data, "image/jpeg", width, height
     try:
         # DXGI runs continuously in the background and exposes its newest
         # frame.  Encoding that frame directly keeps the MJPEG transport from
@@ -2516,6 +2490,8 @@ def open_clipboard_with_retry() -> None:
 
 
 def read_text_clipboard() -> dict[str, Any]:
+    if IS_MACOS:
+        return macos_backend.read_text_clipboard()
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
     with CLIPBOARD_LOCK:
@@ -2543,6 +2519,8 @@ def read_text_clipboard() -> dict[str, Any]:
 
 
 def write_text_clipboard(text: str) -> int:
+    if IS_MACOS:
+        return macos_backend.write_text_clipboard(text)
     if len(text) > MAX_CLIPBOARD_CHARS or "\0" in text:
         raise ValueError("剪贴板文本无效或超过 100 万字符限制")
     user32 = ctypes.windll.user32
@@ -2577,6 +2555,9 @@ def write_text_clipboard(text: str) -> int:
 
 
 def local_drive_type(path: Path) -> int:
+    if IS_MACOS:
+        existing = path if path.exists() else path.parent
+        return 3 if macos_backend.is_local_volume(existing) else 4
     anchor = path.anchor
     if not anchor:
         return 0
@@ -2616,6 +2597,9 @@ def file_browser_roots() -> list[dict[str, str]]:
     roots: list[dict[str, str]] = []
     home = Path.home().resolve()
     roots.append({"name": "用户文件", "path": str(home)})
+    if IS_MACOS:
+        roots.append({"name": "启动磁盘", "path": "/"})
+        return roots
     mask = int(ctypes.windll.kernel32.GetLogicalDrives())
     for index in range(26):
         if mask & (1 << index):
@@ -2782,11 +2766,13 @@ def input_desktop_is_secure() -> bool:
 
 def secure_desktop_active() -> bool:
     """Return True only when the active input desktop needs the secure helper."""
-    return input_desktop_is_secure()
+    return False if IS_MACOS else input_desktop_is_secure()
 
 
 def native_video_requires_compatibility() -> bool:
     """Report whether the retained native-video component would need secure compatibility."""
+    if IS_MACOS:
+        return False
     desktop_name = input_desktop_name()
     return current_session_locked() or (
         desktop_name is not None and desktop_name.casefold() != "default"
@@ -2895,7 +2881,9 @@ def windows_session_locked(session_id: int) -> bool:
 
 
 def current_session_locked() -> bool:
-    """Return the lock state of the active interactive Windows session."""
+    """Return the lock state of the active interactive session."""
+    if IS_MACOS:
+        return macos_backend.session_locked()
     session_id = active_console_session_id()
     if session_id is None:
         session_id = current_process_session_id()
@@ -2957,6 +2945,8 @@ def elevated_input_helper_request(payload: dict[str, Any], timeout: float = 1.0)
 
 
 def secure_helper_available() -> bool:
+    if not IS_WINDOWS:
+        return False
     try:
         data, _ = secure_helper_request("/secure/health", timeout=0.8)
         return bool(json.loads(data.decode("utf-8")).get("ok"))
@@ -3185,8 +3175,11 @@ def send_mouse_event(payload: dict[str, Any]) -> None:
             raise ctypes.WinError()
         return
 
-    direction = "down" if event_type == "mouse_down" else "up"
-    button = int(payload.get("button", 0))
+    send_mouse_button("down" if event_type == "mouse_down" else "up", int(payload.get("button", 0)))
+
+
+def send_mouse_button(direction: str, button: int) -> None:
+    user32 = ctypes.windll.user32
     event = MOUSE_EVENTS.get((direction, button))
     if event:
         flag, data = event
@@ -3353,12 +3346,22 @@ class SecureDesktopControlDisabled(RuntimeError):
 def dispatch_remote_input(state: Any, payload: dict[str, Any]) -> None:
     validate_remote_input_payload(payload)
     with REMOTE_INPUT_DISPATCH_LOCK:
-        if secure_desktop_active():
+        if state.view_only is True or state.input_closed is True:
+            raise PermissionError("被控端已停止接受远程输入")
+        if IS_MACOS:
+            macos_backend.handle_remote_input(payload)
+        elif secure_desktop_active():
+            if IS_WINDOWS:
+                state.held_windows_inputs.clear()
             if not state.settings.values["secure_desktop_enabled"]:
                 raise SecureDesktopControlDisabled("secure desktop control disabled")
             send_secure_input(payload)
-        elif not try_send_elevated_input(payload):
-            handle_remote_input(payload)
+        else:
+            if not try_send_elevated_input(payload):
+                handle_remote_input(payload)
+            if IS_WINDOWS:
+                state.record_windows_input(payload)
+        state.last_remote_input_at = time.monotonic()
         state.note_remote_pointer(payload)
 
 
@@ -3553,7 +3556,26 @@ class RemoteServer(ThreadingHTTPServer):
     def __init__(self, server_address: tuple[str, int], handler: type[BaseHTTPRequestHandler], state: ServerState):
         super().__init__(server_address, handler)
         self.state = state
+        self.next_session_check = 0.0
         self.discovery_service: DiscoveryService | None = None
+
+    def service_actions(self) -> None:
+        super().service_actions()
+        now = time.monotonic()
+        if now >= self.next_session_check:
+            self.next_session_check = now + 1
+            self.state.remote_session_status()
+
+    def server_close(self) -> None:
+        try:
+            # TCPServer also calls this if the initial bind fails, before
+            # this instance acquires the host state.
+            if hasattr(self, "state"):
+                with REMOTE_INPUT_DISPATCH_LOCK:
+                    self.state.input_closed = True
+                    self.state.release_inputs_locked()
+        finally:
+            super().server_close()
 
 
 class DesktopApi:
@@ -3568,7 +3590,7 @@ class DesktopApi:
         self.fullscreen = False
         self.maximized = maximized
         self.remote_window = remote_window
-        self.vault = CredentialVault()
+        self.vault = KeychainVault() if IS_MACOS else CredentialVault()
         self._unlock_attempts: set[str] = set()
         self._unlock_lock = threading.Lock()
 
@@ -3830,6 +3852,10 @@ def run_webview_shell(
     runtime combinations. Keeping WebView in a separate process ensures LAN
     discovery, screen streaming and the local API remain responsive.
     """
+    if IS_MACOS:
+        from macos_window import run
+        return run(url, maximized, remote_window, KeychainVault())
+    import webview
     desktop_api = DesktopApi(
         maximized=maximized,
         remote_window=remote_window,
@@ -3870,12 +3896,7 @@ def run_webview_shell(
             )
         webview.start(**start_options)
     except Exception as exc:
-        ctypes.windll.user32.MessageBoxW(
-            None,
-            f"无法启动软件界面。请确认 Microsoft Edge WebView2 Runtime 已安装。\n\n{exc}",
-            "LAN Remote 无法启动",
-            0x10,
-        )
+        show_startup_error(f"无法启动软件界面。\n\n{exc}")
         return 1
     return 0
 
@@ -3895,14 +3916,25 @@ def webview_shell_command(
     return [sys.executable, str(Path(__file__).resolve()), *arguments]
 
 
+def windows_control_host_path() -> Path | None:
+    if not IS_WINDOWS:
+        return None
+    name = "WindowsLANRemoteControlHost.exe"
+    candidates = [
+        application_path(name),
+        Path(sys.executable).resolve().parent / name,
+        application_path("dist", f"WindowsLANRemote-{APP_VERSION}", name),
+    ]
+    return next((path for path in candidates if path.is_file()), None)
+
+
 def main_window_command(url: str, maximized: bool) -> list[str]:
+    if IS_MACOS:
+        return webview_shell_command(url, maximized)
     if maximized:
         url = f"{url}&maximized=1"
-    if getattr(sys, "frozen", False):
-        control_host = Path(sys.executable).resolve().parent / "WindowsLANRemoteControlHost.exe"
-    else:
-        control_host = application_path("dist", f"WindowsLANRemote-{APP_VERSION}", "WindowsLANRemoteControlHost.exe")
-    if control_host.exists():
+    control_host = windows_control_host_path()
+    if control_host is not None:
         return [str(control_host), "--url", url]
     return webview_shell_command(url, False)
 
@@ -3944,7 +3976,7 @@ def normalize_remote_window_payload(payload: dict[str, Any]) -> dict[str, Any]:
         "video_capabilities": [
             capability
             for capability in raw_device.get("video_capabilities", [])
-            if capability in {NATIVE_VIDEO_CAPABILITY, MJPEG_VIDEO_CAPABILITY}
+            if capability in VIDEO_CAPABILITIES
         ]
         if isinstance(raw_device.get("video_capabilities"), list)
         else [],
@@ -3964,13 +3996,10 @@ def normalize_remote_window_payload(payload: dict[str, Any]) -> dict[str, Any]:
 
 def launch_remote_window(local_port: int, handoff_id: str) -> int:
     url = f"http://127.0.0.1:{local_port}/?remote=1&handoff={quote(handoff_id)}&v={quote(APP_VERSION)}"
-    if getattr(sys, "frozen", False):
-        control_host = Path(sys.executable).resolve().parent / "WindowsLANRemoteControlHost.exe"
-    else:
-        control_host = application_path("dist", f"WindowsLANRemote-{APP_VERSION}", "WindowsLANRemoteControlHost.exe")
+    control_host = windows_control_host_path()
     command = (
         [str(control_host), "--url", url]
-        if control_host.exists()
+        if control_host is not None
         else webview_shell_command(url, False, remote_window=True)
     )
     process = subprocess.Popen(
@@ -4083,6 +4112,9 @@ class RemoteHandler(BaseHTTPRequestHandler):
                 if not isinstance(payload, dict):
                     raise ValueError("input payload must be an object")
                 dispatch_remote_input(self.server.state, payload)
+            except PermissionError:
+                self._write_input_ack(1)
+                return
             except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
                 self._write_input_ack(2)
                 continue
@@ -4360,6 +4392,15 @@ class RemoteHandler(BaseHTTPRequestHandler):
         self.wfile.write(bytes((status,)))
         self.wfile.flush()
 
+    def check_mac_capture(self) -> bool:
+        if macos_backend.session_locked():
+            json_response(self, HTTPStatus.LOCKED, {"ok": False, "error": "请在被控 Mac 上解锁桌面"})
+            return False
+        if not macos_backend.permissions()["screen_recording"]:
+            json_response(self, HTTPStatus.FORBIDDEN, {"ok": False, "error": "请在被控 Mac 的设置页授权屏幕录制"})
+            return False
+        return True
+
     def _serve_screen_stream(self, parsed: Any) -> None:
         authentication = self.authenticate_request(parsed)
         if authentication is None:
@@ -4378,16 +4419,19 @@ class RemoteHandler(BaseHTTPRequestHandler):
         if quality not in CONTROL_STREAM_QUALITY_OPTIONS:
             json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": "画质档位无效"})
             return
-        if not native_video_requires_compatibility():
+        desktop_stream = query.get("desktop", ["0"])[0] == "1"
+        if not desktop_stream and not native_video_requires_compatibility():
             json_response(
                 self,
                 HTTPStatus.CONFLICT,
                 {"ok": False, "error": "MJPEG 仅用于锁屏与安全桌面"},
             )
             return
+        if IS_MACOS and not self.check_mac_capture():
+            return
         try:
             _, _, source_width, source_height = screen_rect(monitor_id)
-        except ValueError as exc:
+        except (ValueError, OSError, RuntimeError) as exc:
             json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
             return
 
@@ -4419,7 +4463,7 @@ class RemoteHandler(BaseHTTPRequestHandler):
                 # the ordinary desktop. The controller will reconnect the
                 # native low-latency generation instead of silently keeping a
                 # high-latency MJPEG session alive after unlock.
-                if not native_video_requires_compatibility():
+                if not desktop_stream and not native_video_requires_compatibility():
                     return
                 if frame_number and frame_number % fps_limit == 0:
                     if self.server.state.authenticate(supplied_token, self.client_address[0]) is None:
@@ -4434,11 +4478,11 @@ class RemoteHandler(BaseHTTPRequestHandler):
                     )
                     _, _, source_width, source_height = screen_rect(monitor_id)
                 elif include_cursor:
-                    _, _, jpeg_quality, _ = mjpeg_quality_profile(quality)
+                    max_width, max_height, jpeg_quality, _ = mjpeg_quality_profile(quality)
                     data, content_type = capture_screen_image(
                         monitor_id,
                         True,
-                        jpeg_quality,
+                        jpeg_quality, max_width, max_height,
                     )
                     _, _, source_width, source_height = screen_rect(monitor_id)
                 else:
@@ -4473,7 +4517,7 @@ class RemoteHandler(BaseHTTPRequestHandler):
                     time.sleep(delay)
                 elif delay < -interval:
                     next_frame_at = time.perf_counter()
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError, TimeoutError):
+        except (OSError, RuntimeError, ValueError):
             return
         finally:
             self.close_connection = True
@@ -4505,6 +4549,9 @@ class RemoteHandler(BaseHTTPRequestHandler):
         try:
             bounds = screen_rect(monitor_id)
             payload = self._remote_cursor_payload(monitor_id, bounds)
+        except PermissionError as exc:
+            json_response(self, HTTPStatus.FORBIDDEN, {"ok": False, "error": str(exc)})
+            return
         except SecureDesktopControlDisabled as exc:
             json_response(self, HTTPStatus.LOCKED, {"ok": False, "error": str(exc)})
             return
@@ -4587,7 +4634,7 @@ class RemoteHandler(BaseHTTPRequestHandler):
                 "name": self.server.state.device_name,
                 "ip": ips[0] if ips else "127.0.0.1",
                 "port": self.server.state.port,
-                "os": f"Windows {platform.release()}",
+                "os": local_os_name(),
                 "view_only": self.server.state.view_only,
                 "is_self": True,
                 "online": True,
@@ -4658,6 +4705,9 @@ class RemoteHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/update":
             if not self.check_local_desktop():
                 return
+            if not IS_WINDOWS:
+                json_response(self, HTTPStatus.NOT_IMPLEMENTED, {"ok": False, "error": "此功能仅适用于 Windows"}, allow_cross_origin=False)
+                return
             try:
                 result = latest_release()
             except RuntimeError as exc:
@@ -4675,6 +4725,14 @@ class RemoteHandler(BaseHTTPRequestHandler):
             if authentication is None:
                 return
             session_locked = current_session_locked()
+            if IS_MACOS:
+                json_response(self, HTTPStatus.OK, {
+                    "ok": True, "session_locked": session_locked,
+                    "session_ui_state": "locked" if session_locked else "unlocked",
+                    "secure_desktop_active": False, "credential_ui_ready": False,
+                    "permissions": macos_backend.permissions(), **authentication,
+                })
+                return
             desktop_name = input_desktop_name()
             foreground_process = foreground_process_name()
             if desktop_name and desktop_name.casefold() == "winlogon":
@@ -4732,7 +4790,7 @@ class RemoteHandler(BaseHTTPRequestHandler):
                     "id": self.server.state.device_id,
                     "name": self.server.state.device_name,
                     "port": self.server.state.port,
-                    "os": f"Windows {platform.release()}",
+                    "os": local_os_name(),
                     "view_only": self.server.state.view_only,
                     "busy": bool(remote_status.get("active", False)),
                     "busy_mode": remote_status.get("mode", "control"),
@@ -4775,7 +4833,7 @@ class RemoteHandler(BaseHTTPRequestHandler):
                 return
             try:
                 monitors = monitor_payload()
-            except OSError as exc:
+            except (OSError, RuntimeError) as exc:
                 json_response(self, HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
                 return
             json_response(self, HTTPStatus.OK, {"ok": True, "monitors": monitors})
@@ -4868,6 +4926,8 @@ class RemoteHandler(BaseHTTPRequestHandler):
         if parsed.path == "/screen":
             if self.authenticate_request(parsed) is None:
                 return
+            if IS_MACOS and not self.check_mac_capture():
+                return
             try:
                 query = parse_qs(parsed.query)
                 monitor_id = query.get("monitor", ["all"])[0]
@@ -4900,6 +4960,28 @@ class RemoteHandler(BaseHTTPRequestHandler):
             return
 
         parsed = urlparse(self.path)
+        if parsed.path == "/api/macos/permission":
+            if not self.check_local_desktop():
+                return
+            if not IS_MACOS:
+                json_response(self, HTTPStatus.NOT_FOUND, {"ok": False, "error": "仅适用于 Mac"}, allow_cross_origin=False)
+                return
+            origin = self.headers.get("Origin", "")
+            if (not ipaddress.ip_address(self.client_address[0]).is_loopback
+                    or not is_trusted_local_origin(origin, self.server.state.port)
+                    or self.headers.get_content_type() != "application/json"):
+                json_response(self, HTTPStatus.FORBIDDEN, {"ok": False, "error": "请使用本机设置窗口授权"}, allow_cross_origin=False)
+                return
+            payload = self.read_json_payload()
+            if payload is None:
+                return
+            kind = payload.get("kind")
+            if kind not in ("screen_recording", "accessibility"):
+                json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": "权限类型无效"}, allow_cross_origin=False)
+                return
+            macos_backend.request_permission(kind)
+            json_response(self, HTTPStatus.OK, {"ok": True, "permissions": macos_backend.permissions()}, allow_cross_origin=False)
+            return
         if parsed.path == "/api/outgoing-session/heartbeat":
             if not self.check_local_desktop():
                 return
@@ -4995,6 +5077,9 @@ class RemoteHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/native/try-auto-unlock":
             if not self.check_local_desktop():
+                return
+            if not IS_WINDOWS:
+                json_response(self, HTTPStatus.NOT_IMPLEMENTED, {"ok": False, "error": "此功能仅适用于 Windows"}, allow_cross_origin=False)
                 return
             payload = self.read_json_payload()
             if payload is None:
@@ -5104,10 +5189,14 @@ class RemoteHandler(BaseHTTPRequestHandler):
             payload = self.read_json_payload()
             if payload is None:
                 return
-            self.update_settings(payload)
+            with self.server.state.settings_lock:
+                self.update_settings(payload)
             return
         if parsed.path == "/api/update/install":
             if not self.check_local_desktop():
+                return
+            if not IS_WINDOWS:
+                json_response(self, HTTPStatus.NOT_IMPLEMENTED, {"ok": False, "error": "此功能仅适用于 Windows"}, allow_cross_origin=False)
                 return
             with self.server.state.update_install_lock:
                 now = time.time()
@@ -5186,6 +5275,9 @@ class RemoteHandler(BaseHTTPRequestHandler):
                     "ok": True,
                     "view_only": self.server.state.view_only,
                     "session_token": session_token,
+                    "os": local_os_name(),
+                    "video_capabilities": video_capabilities(),
+                    "permissions": macos_backend.permissions() if IS_MACOS else {},
                     **authentication,
                 },
             )
@@ -5262,6 +5354,9 @@ class RemoteHandler(BaseHTTPRequestHandler):
             if self.server.state.view_only:
                 json_response(self, HTTPStatus.FORBIDDEN, {"ok": False, "error": "server is view-only"})
                 return
+            if IS_MACOS:
+                json_response(self, HTTPStatus.NOT_IMPLEMENTED, {"ok": False, "error": "Mac 被控端仅支持已解锁的桌面"})
+                return
             if current_session_locked() or secure_desktop_active():
                 json_response(self, HTTPStatus.OK, {"ok": True, "status": "already_secure"})
                 return
@@ -5288,6 +5383,9 @@ class RemoteHandler(BaseHTTPRequestHandler):
 
         try:
             dispatch_remote_input(self.server.state, payload)
+        except PermissionError as exc:
+            json_response(self, HTTPStatus.FORBIDDEN, {"ok": False, "error": str(exc)})
+            return
         except SecureDesktopControlDisabled as exc:
             json_response(self, HTTPStatus.LOCKED, {"ok": False, "error": str(exc)})
             return
@@ -5453,6 +5551,7 @@ class RemoteHandler(BaseHTTPRequestHandler):
             "remember_codes",
             "launch_at_login",
             "start_maximized",
+            "translate_shortcuts",
             "close_to_tray",
             "lock_remote_on_disconnect",
             "reduce_motion",
@@ -5512,7 +5611,7 @@ class RemoteHandler(BaseHTTPRequestHandler):
         launch_at_login = bool(payload.get("launch_at_login", original_startup))
         try:
             state.device_name = device_name
-            state.view_only = bool(payload.get("view_only", state.view_only))
+            state.set_view_only(bool(payload.get("view_only", state.view_only)))
             values["device_name"] = device_name
             values["view_only"] = state.view_only
             values["frame_delay_ms"] = frame_delay
@@ -5521,7 +5620,8 @@ class RemoteHandler(BaseHTTPRequestHandler):
             for key in boolean_keys - {"view_only", "launch_at_login"}:
                 if key in payload:
                     values[key] = payload[key]
-            set_startup_enabled(launch_at_login)
+            if launch_at_login != original_startup:
+                set_startup_enabled(launch_at_login)
             values["launch_at_login"] = launch_at_login
             if permanent_password is not None:
                 state.settings.set_permanent_password(permanent_password)
@@ -5537,9 +5637,10 @@ class RemoteHandler(BaseHTTPRequestHandler):
             values.clear()
             values.update(original_values)
             state.device_name = original_device_name
-            state.view_only = original_view_only
+            state.set_view_only(original_view_only)
             try:
-                set_startup_enabled(original_startup)
+                if launch_at_login != original_startup:
+                    set_startup_enabled(original_startup)
             except OSError:
                 pass
             json_response(
@@ -5557,7 +5658,9 @@ class RemoteHandler(BaseHTTPRequestHandler):
         )
 
     def check_local_desktop(self) -> bool:
-        if is_local_machine_client(self.client_address[0]):
+        host = self.headers.get("Host", "")
+        if (is_local_machine_client(self.client_address[0])
+                and is_trusted_local_origin(f"http://{host}", self.server.state.port)):
             origin = self.headers.get("Origin", "").strip()
             fetch_site = self.headers.get("Sec-Fetch-Site", "").strip().lower()
             if (not origin or is_trusted_local_origin(origin, self.server.state.port)) and fetch_site != "cross-site":
@@ -5659,7 +5762,7 @@ def enable_dark_title_bar(window: tk.Misc) -> None:
         pass
 
 
-class RemoteSessionWindow(tk.Toplevel):
+class RemoteSessionWindow(tk.Toplevel if tk else object):
     KEY_NAMES = {
         "BackSpace": "Backspace",
         "Return": "Enter",
@@ -6337,7 +6440,7 @@ class RemoteDesktopApp:
             "name": self.state.device_name,
             "ip": ips[0] if ips else "127.0.0.1",
             "port": self.state.port,
-            "os": f"Windows {platform.release()}",
+            "os": local_os_name(),
             "view_only": self.state.view_only,
             "is_self": True,
         }
@@ -6489,7 +6592,8 @@ class RemoteDesktopApp:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="LAN-only Windows remote desktop")
+    parser = argparse.ArgumentParser(description="LAN Remote for macOS and Windows")
+    parser.add_argument("--version", action="version", version=f"LAN Remote {APP_VERSION}")
     parser.add_argument("--host", default="0.0.0.0", help="监听地址，默认开放给局域网")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"TCP 端口，默认 {DEFAULT_PORT}")
     parser.add_argument("--discovery-port", type=int, default=DEFAULT_DISCOVERY_PORT, help="UDP 设备发现端口")
@@ -6537,16 +6641,34 @@ def print_banner(host: str, port: int, token: str, view_only: bool, discovery_en
     print()
 
 
-def main(argv: list[str] | None = None) -> int:
-    require_windows()
-    set_dpi_awareness()
-    configure_win32_signatures()
+def show_startup_error(message: str) -> None:
+    if IS_MACOS:
+        from AppKit import NSAlert
+        alert = NSAlert.new()
+        alert.setMessageText_("LAN Remote 无法启动")
+        alert.setInformativeText_(message)
+        alert.runModal()
+    elif IS_WINDOWS:
+        ctypes.windll.user32.MessageBoxW(None, message, "LAN Remote 无法启动", 0x10)
 
+
+def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if IS_WINDOWS:
+        set_dpi_awareness()
+        configure_win32_signatures()
+    elif not IS_MACOS:
+        raise SystemExit("LAN Remote 支持 macOS 和 Windows。")
     if args.secure_helper:
+        if not IS_WINDOWS:
+            return 2
         return run_secure_desktop_helper(args.secure_port, args.secure_secret_file)
     if args.ui_shell:
-        if not args.ui_url.startswith("http://127.0.0.1:"):
+        try:
+            port = urlparse(args.ui_url).port
+        except ValueError:
+            return 2
+        if not port or not is_trusted_local_origin(args.ui_url, port):
             return 2
         return run_webview_shell(args.ui_url, args.ui_maximized, args.ui_remote)
     if not (1 <= args.port <= 65535):
@@ -6575,12 +6697,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         server = RemoteServer((args.host, args.port), RemoteHandler, state)
     except OSError as exc:
-        ctypes.windll.user32.MessageBoxW(
-            None,
-            f"无法使用端口 {args.port}。请先关闭旧版 LAN Remote，或检查端口是否被占用。\n\n{exc}",
-            "LAN Remote 无法启动",
-            0x10,
-        )
+        show_startup_error(f"无法使用端口 {args.port}。请先关闭旧版 LAN Remote，或检查端口是否被占用。\n\n{exc}")
         return 1
 
     discovery: DiscoveryService | None = None
@@ -6608,6 +6725,8 @@ def main(argv: list[str] | None = None) -> int:
 
     ui_process: subprocess.Popen[Any] | None = None
     try:
+        if IS_MACOS:
+            return run_webview_shell(f"http://127.0.0.1:{args.port}/?v={APP_VERSION}", bool(settings.values["start_maximized"]))
         ui_process = subprocess.Popen(
             main_window_command(
                 f"http://127.0.0.1:{args.port}/?v={quote(APP_VERSION)}",
@@ -6617,12 +6736,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return int(ui_process.wait())
     except Exception as exc:
-        ctypes.windll.user32.MessageBoxW(
-            None,
-            f"无法启动软件界面。请确认 Microsoft Edge WebView2 Runtime 已安装。\n\n{exc}",
-            "LAN Remote 无法启动",
-            0x10,
-        )
+        show_startup_error(f"无法启动软件界面。\n\n{exc}")
         return 1
     finally:
         if ui_process is not None and ui_process.poll() is None:

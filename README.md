@@ -1,10 +1,41 @@
 # LAN Remote（局域网远程桌面）
 
-LAN Remote 是一个 Windows 桌面软件，只在局域网内工作。启动后直接显示独立软件窗口，不弹出终端，也不会打开外部浏览器。窗口内部使用 Windows WebView2 渲染精细界面。
+LAN Remote 让同一局域网内的 Mac 和 Windows 电脑互相查看、控制桌面。两端各自运行对应系统的程序，设备会自动出现在列表里。选择目标后输入对方「设置」里的访问码即可连接。
 
-每台需要控制或被控制的电脑都运行同一个程序。设备会自动发现彼此；选择目标电脑并输入目标软件“设置”页中的本机访问码后，即可观看或控制桌面。
+| 控制端 | 被控端 | 画面与输入 |
+| --- | --- | --- |
+| Mac | Windows | 新版使用连续 JPEG 画面和键鼠输入。连接旧版 Windows 1.3.0 时自动逐帧取图。 |
+| Windows | Mac | Windows 原生控制窗口显示 Mac 桌面，可用键鼠控制，也可仅观看。 |
+| Mac | Mac | 支持普通桌面、多显示器和 Mac 键位。 |
+| Windows | Windows | 沿用原生 H.264 视频和 Windows 键位。 |
 
-## 已实现功能
+## 开始互控
+
+1. 从 [GitHub Releases](https://github.com/EmpK1019/lan-windows-remote/releases/tag/v1.4.0) 下载对应安装包。**Mac（Apple 芯片，macOS 13 或更高版本）** 打开 `LANRemote-1.4.0-macOS-arm64.dmg`，把 `LAN Remote.app` 拖到「应用程序」。**Windows x64** 运行 `WindowsLANRemoteSetup-1.4.0.exe`，按提示安装；免安装使用可选择同页的 Windows 便携 ZIP。Windows 窗口需要 WebView2 Runtime。Mac 版使用 ad-hoc 签名，尚未经过 Apple 公证，从网络下载后系统可能阻止首次打开。
+2. 两台电脑连入同一局域网，首次启动时允许本地网络通信。Windows 防火墙弹窗中选择「专用网络」。
+3. **要让别人控制这台 Mac**，在 LAN Remote 的设置页按提示为应用授予「屏幕录制」和「辅助功能」。仅观看需要屏幕录制。macOS 提示重新打开时，退出后再启动应用。仅把 Mac 用作控制端时无需这两项授权。
+4. 在控制端双击目标设备，输入目标电脑设置页显示的临时访问码或已设置的永久访问密码。打开控制窗口后，点击远程画面即可操作。每台被控设备同一时间接收一个会话，控制端可以分别打开多台不同目标的窗口。
+
+### 跨系统快捷键和鼠标宏
+
+「设置」里的 **跨系统快捷键转换** 默认开启。在跨系统的远控窗口展开操控球，点击 **⌘⇄Ctrl** 可以即时切换同一项偏好。选择远程画面后，键盘组合键和鼠标驱动发出的组合键使用相同的转换规则。
+
+| 操作 | Mac 控制 Windows | Windows 控制 Mac |
+| --- | --- | --- |
+| 复制 | ⌘C → Ctrl+C | Ctrl+C → ⌘C |
+| 粘贴 | ⌘V → Ctrl+V | Ctrl+V → ⌘V |
+| 全选 | ⌘A → Ctrl+A | Ctrl+A → ⌘A |
+| 保存 | ⌘S → Ctrl+S | Ctrl+S → ⌘S |
+
+转换覆盖主修饰键与字母、数字及常用标点的组合，支持同时按住 Shift。点击本机输入框、切换到其他窗口或结束会话后，键鼠恢复本地操作。关闭转换时按物理键位转发；Mac 的 Command 对应 Windows 徽标键。Tab、方向键和系统保留组合沿用各端的原有行为。
+
+### macOS 的功能范围
+
+- 被控端使用 ScreenCaptureKit 获取已登录并解锁的桌面，支持 Retina 缩放和多显示器。设置页显示本机的权限状态。
+- 支持双向纯文本剪贴板、远程文件浏览和传输。保存在 Mac 上的远端永久访问密码写入登录钥匙串。
+- 锁屏后需在被控 Mac 上解锁。Windows 的安全桌面、系统托盘和安装包自动更新属于 Windows 端功能。
+
+## Windows 端已有功能
 
 - Windows 独立软件窗口（内嵌 WebView2）
 - 无边框自绘标题栏，支持最小化、最大化、还原和关闭；主窗口可设置关闭后隐藏到系统托盘
@@ -39,17 +70,7 @@ LAN Remote 是一个 Windows 桌面软件，只在局域网内工作。启动后
 
 界面只展示当前已经实现的功能，不放置不可用的占位入口。
 
-## 使用方法
-
-1. 在控制端和被控端两台 Windows 电脑上安装并运行 LAN Remote。
-2. 第一次启动出现 Windows 防火墙提示时，允许在“专用网络”中通信。
-3. 两台电脑会自动出现在设备列表中。
-4. 在被控电脑的软件“设置”页查看临时访问码，或先设置一个永久访问密码。
-5. 在控制端双击设备，或点击“桌面控制”“桌面观看”，输入临时访问码或永久访问密码。
-6. 临时访问码可记住到本轮 30 分钟到期；永久密码可使用 Windows 加密后长期记住。
-7. 如需锁屏自动输入，在目标设备的“连接凭据与锁屏自动输入”中保存对方 Windows 密码。
-
-被控电脑需要保持 LAN Remote 进程运行。启用“关闭主窗口时隐藏到系统托盘”后，点击主窗口关闭按钮只隐藏窗口；双击托盘图标可恢复，右键托盘图标可真正退出。控制端关闭某个远程控制窗口只会断开该窗口，不会关闭设备管理主窗口。
+被控端需要保持 LAN Remote 运行。Windows 开启「关闭主窗口时隐藏到系统托盘」后，双击托盘图标可恢复窗口，右键可退出。关闭一个远控窗口会断开该会话。
 
 ## 网络端口
 
@@ -58,7 +79,25 @@ LAN Remote 是一个 Windows 桌面软件，只在局域网内工作。启动后
 
 如能看到设备但连接失败，请检查两台电脑是否处于同一局域网，以及 Windows 防火墙是否允许 LAN Remote 在专用网络中通信。
 
-## 构建 Windows 软件
+## 从源码构建 macOS 或 Windows 便携版
+
+在 Mac 上使用 Python 3.10 或更高版本运行：
+
+```bash
+./scripts/build-macos-app.sh
+```
+
+构建脚本创建独立 Python 环境，生成与构建机器架构对应的 `dist/LAN Remote.app` 和 ZIP。默认使用本地 ad-hoc 签名。源码开发时可运行 `build/macos/venv/bin/python lan_remote.py`，从源码启动时系统可能把权限归给解释器或终端。
+
+Windows x64 便携版也能在装有 .NET SDK 的 Mac 或 Windows 上构建：
+
+```bash
+python3 scripts/build-windows-portable.py
+```
+
+此脚本重新编译 Windows 控制窗口和启动器，打包本次的 Python 源码、Web 界面、嵌入式 Python 和 Windows 依赖。视频编码器、解码 DLL 和 WebView2 组件取自通过 SHA-256 校验的上游 1.3.0 便携包。
+
+## 在 Windows 上构建管理员安装包
 
 在 Windows PowerShell 中运行：
 
@@ -70,9 +109,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-windows-
 
 构建产物：
 
-- `dist\WindowsLANRemote-1.3.0-portable.zip`：免安装桌面程序（解压后运行其中的 EXE）
-- `dist\WindowsLANRemoteSetup-1.3.0.exe`：管理员安装包
-- `dist\WindowsLANRemoteService-1.3.0.exe`：构建产生的安全桌面服务组件
+- `dist\WindowsLANRemote-1.4.0-portable.zip`：免安装桌面程序（解压后运行其中的 EXE）
+- `dist\WindowsLANRemoteSetup-1.4.0.exe`：管理员安装包
+- `dist\WindowsLANRemoteService-1.4.0.exe`：构建产生的安全桌面服务组件
 
 安装包需要 UAC 管理员确认，安装位置为 `%ProgramFiles%\Windows LAN Remote`。它会创建开始菜单快捷方式、卸载项、专用网络防火墙规则，并注册自动启动的 `WindowsLANRemoteSecureDesktop` LocalSystem 服务。服务只在 `127.0.0.1:8767` 和 `127.0.0.1:8768` 上提供经过本机密钥验证的安全桌面与高权限输入通道，不直接对局域网开放。
 
@@ -80,9 +119,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-windows-
 
 ## 当前限制
 
-- 只能控制 Windows 电脑。
-- 软件界面依赖 Microsoft Edge WebView2 Runtime；Windows 10/11 安装 Edge 后通常已自带。
-- 锁屏支持面向已登录后锁定的当前控制台会话；尚未登录、切换用户或远程桌面会话不在当前版本保证范围内。
+- Windows 端界面依赖 Microsoft Edge WebView2 Runtime；Windows 10/11 安装 Edge 后通常已自带。
+- Windows 锁屏支持面向已登录后锁定的当前控制台会话；尚未登录、切换用户或远程桌面会话不在当前版本保证范围内。
 - 锁屏自动输入会结合 Windows 会话状态、输入桌面和前台系统进程识别 LockApp、LogonUI 与切换状态；已在凭据界面时不会先按 Enter，状态不确定时不会发送密码。Windows Hello、PIN、智能卡以及要求 Ctrl+Alt+Delete 的策略可能仍需手动操作。
 - Windows 的 Ctrl+Alt+Delete 属于安全注意序列，普通窗口级键盘捕获无法拦截或转发，后续需要单独的安全命令入口。
 - 剪贴板同步当前只传输纯文字；图片、HTML 和文件剪贴板不会同步。
@@ -95,11 +133,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-windows-
 - 默认只接受本机、私有网段和链路本地地址访问。
 - 访问码不会通过设备发现广播，只显示在本机软件窗口。
 - 临时访问码每 30 分钟轮换，永久访问密码只在被控端保存 PBKDF2 哈希。
-- 控制端保存的永久访问密码和 Windows 锁屏密码使用当前用户的 Windows DPAPI 加密，不以明文写入文件。
+- Windows 控制端使用当前用户的 DPAPI 加密保存的访问密码及锁屏密码。Mac 控制端使用系统钥匙串保存访问密码。
 - 系统服务记录 Windows 当前控制台会话的锁定/解锁事件，应用只接受同会话且未过期的状态；服务状态不可用时才回退到 WTS 查询。
 - 自动锁屏输入仅在首次连接确认 Windows 会话已锁定时尝试一次；控制过程中再次锁屏只显示手动解锁按钮。
 - 高权限安全桌面助手仅监听本机回环地址，并使用安装时随机生成、受 ACL 保护的服务密钥。
 - 安全桌面控制可在设置中关闭。
 - 自动更新只接受 GitHub 官方 HTTPS Release 下载地址，下载后仍由 UAC 安装器完成升级。
-- 不要把 TCP 端口映射到公网。
+- 屏幕、键鼠和文件通过现有局域网协议传输，连接使用 HTTP/TCP 明文。仅在可信局域网使用。
 - 仅用于控制自己的电脑或已明确获得授权的电脑。

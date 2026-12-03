@@ -369,6 +369,98 @@ namespace WindowsLANRemoteControlHost
         }
     }
 
+    // A Windows controller sends Set-1 scan codes. Delay Control until the
+    // chord is known, so ordinary Mac shortcuts receive only Command + key.
+    internal sealed class MacShortcutTranslator
+    {
+        private const uint Control = 0x1D;
+        private const uint Command = 0x5B;
+        private readonly HashSet<int> blockingKeys = new HashSet<int>();
+        private int physicalControls;
+        private int sentControls;
+        private int unusedControls;
+        private bool commandDown;
+
+        private static bool IsPrintable(uint scan, bool extended)
+        {
+            return !extended && ((scan >= 0x02 && scan <= 0x0D) ||
+                (scan >= 0x10 && scan <= 0x1B) || (scan >= 0x1E && scan <= 0x29) ||
+                (scan >= 0x2B && scan <= 0x35) || scan == 0x56);
+        }
+
+        public void BeforeMouseAction(Action<uint, bool, bool> send)
+        {
+            if (physicalControls != 0) SetModifiers(false, send);
+        }
+
+        public void Forward(uint scan, bool extended, bool down, bool dragging,
+                            Action<uint, bool, bool> send)
+        {
+            if (scan == Control)
+            {
+                int bit = extended ? 2 : 1;
+                if (down)
+                {
+                    if ((physicalControls & bit) != 0) return;
+                    physicalControls |= bit;
+                    unusedControls |= bit;
+                    if (physicalControls == 3 || blockingKeys.Count > 0 || dragging)
+                        SetModifiers(false, send);
+                }
+                else if ((physicalControls & bit) != 0)
+                {
+                    // A lone press and release must still reach the remote Mac.
+                    if ((unusedControls & bit) != 0) send(Control, extended, true);
+                    if (((unusedControls | sentControls) & bit) != 0) send(Control, extended, false);
+                    unusedControls &= ~bit;
+                    sentControls &= ~bit;
+                    physicalControls &= ~bit;
+                    if (physicalControls == 0 && commandDown)
+                    {
+                        send(Command, true, false);
+                        commandDown = false;
+                    }
+                }
+                return;
+            }
+
+            bool printable = IsPrintable(scan, extended);
+            bool shift = !extended && (scan == 0x2A || scan == 0x36);
+            int key = (int)scan | (extended ? 0x100 : 0);
+            if (down && !shift && !printable) blockingKeys.Add(key);
+            if (down && !shift && physicalControls != 0)
+            {
+                bool translate = printable && blockingKeys.Count == 0 &&
+                                 physicalControls != 3 && !dragging;
+                SetModifiers(translate, send);
+            }
+            send(scan, extended, down);
+            if (!down) blockingKeys.Remove(key);
+        }
+
+        private void SetModifiers(bool translate, Action<uint, bool, bool> send)
+        {
+            unusedControls = 0;
+            if (commandDown && !translate) send(Command, true, false);
+            int desired = translate ? 0 : physicalControls;
+            for (int bit = 1; bit <= 2; bit <<= 1)
+            {
+                if (((sentControls ^ desired) & bit) != 0)
+                    send(Control, bit == 2, (desired & bit) != 0);
+            }
+            sentControls = desired;
+            if (!commandDown && translate) send(Command, true, true);
+            commandDown = translate;
+        }
+
+        public void Clear()
+        {
+            physicalControls = sentControls = unusedControls = 0;
+            commandDown = false;
+            blockingKeys.Clear();
+        }
+    }
+
     internal sealed class NativeGlassToolbar : Form
     {
         private const int WsExToolWindow = 0x00000080;
@@ -385,6 +477,7 @@ namespace WindowsLANRemoteControlHost
         private readonly GlassToolButton fps;
         private readonly GlassToolButton quality;
         private readonly GlassToolButton keyboard;
+        private readonly GlassToolButton translateShortcuts;
         private readonly GlassToolButton clipboard;
         private readonly GlassToolButton files;
         private readonly GlassToolButton remoteLock;
@@ -398,6 +491,7 @@ namespace WindowsLANRemoteControlHost
         private Control activeMenuAnchor;
         private bool collapsed;
         private bool viewOnly;
+        private bool targetMac;
         private bool userPositioned;
         private bool dockedAtTop = true;
         private Point ownerOffset;
@@ -433,6 +527,7 @@ namespace WindowsLANRemoteControlHost
             quality = AddButton(GlassIcon.None, "清晰", "画质", "quality_menu", 44);
             quality.Font = new Font("Noto Sans SC", 9.5f, FontStyle.Regular, GraphicsUnit.Point);
             keyboard = AddButton(GlassIcon.Keyboard, String.Empty, "键盘控制", "keyboard", 30);
+            translateShortcuts = AddButton(GlassIcon.None, "Ctrl⇄⌘", "跨平台快捷键转换", "translate_shortcuts", 54);
             clipboard = AddButton(GlassIcon.Clipboard, String.Empty, "剪贴板同步", "clipboard", 30);
             files = AddButton(GlassIcon.Folder, String.Empty, "远程文件", "files", 30);
             remoteLock = AddButton(GlassIcon.Unlock, String.Empty, "锁定远端电脑", "lock", 30);
@@ -442,7 +537,7 @@ namespace WindowsLANRemoteControlHost
             close = AddButton(GlassIcon.Close, String.Empty, "断开并关闭", "close", 32);
             collapse = AddButton(GlassIcon.Chevron, String.Empty, "展开工具栏", "toolbar_toggle", 32);
             expandedButtons.AddRange(new[] {
-                status, grip, monitor, fps, quality, keyboard, clipboard, files, remoteLock,
+                status, grip, monitor, fps, quality, keyboard, translateShortcuts, clipboard, files, remoteLock,
                 fullscreen
             });
             minimize.Visible = false;
@@ -452,6 +547,8 @@ namespace WindowsLANRemoteControlHost
         }
 
         public bool UserPositioned { get { return userPositioned; } }
+
+        public bool MenuIsOpen { get { return activeMenu != null && activeMenu.Visible; } }
 
         public bool DockedAtTop { get { return dockedAtTop; } }
 
@@ -501,6 +598,11 @@ namespace WindowsLANRemoteControlHost
                     ? "均衡"
                     : "清晰";
             keyboard.Active = ReadBoolean(values, "keyboard", false);
+            targetMac = ReadBoolean(values, "target_macos", false);
+            translateShortcuts.Active = ReadBoolean(values, "translate_shortcuts", true);
+            string shortcutHint = "跨平台快捷键转换" + (translateShortcuts.Active ? "（开）" : "（关）");
+            tips.SetToolTip(translateShortcuts, shortcutHint);
+            translateShortcuts.AccessibleName = shortcutHint;
             clipboard.Active = ReadBoolean(values, "clipboard", false);
             fullscreen.Active = ReadBoolean(values, "fullscreen", false);
             bool remoteLocked = ReadBoolean(values, "unlock_visible", false);
@@ -698,6 +800,8 @@ namespace WindowsLANRemoteControlHost
             {
                 bool include = !viewOnly ||
                     (button != keyboard && button != clipboard && button != files && button != remoteLock);
+                if (button == translateShortcuts) include = targetMac && !viewOnly;
+                if (button == remoteLock && targetMac) include = false;
                 button.Visible = include;
                 if (!include) continue;
                 button.Location = new Point(x, 6);
@@ -912,6 +1016,7 @@ namespace WindowsLANRemoteControlHost
         private readonly AutoResetEvent nativeInputSignal = new AutoResetEvent(false);
         private readonly Dictionary<string, NativeKeyEvent> nativePressedKeys =
             new Dictionary<string, NativeKeyEvent>(StringComparer.Ordinal);
+        private readonly MacShortcutTranslator shortcutTranslator = new MacShortcutTranslator();
         private readonly HashSet<int> nativePressedButtons = new HashSet<int>();
         private NativeInputMessage pendingNativeMouseMove;
         private NativeInputSession nativeInputSession;
@@ -1156,6 +1261,9 @@ namespace WindowsLANRemoteControlHost
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
         private static extern IntPtr GetModuleHandle(string moduleName);
 
+        [DllImport("user32.dll", EntryPoint = "MapVirtualKeyW")]
+        private static extern uint MapVirtualKey(uint code, uint mapping);
+
         private delegate IntPtr LowLevelKeyboardProc(int code, IntPtr wParam, IntPtr lParam);
         private delegate IntPtr LowLevelMouseProc(int code, IntPtr wParam, IntPtr lParam);
 
@@ -1213,6 +1321,7 @@ namespace WindowsLANRemoteControlHost
             public int RemoteWidth;
             public int RemoteHeight;
             public bool KeyboardEnabled;
+            public bool TranslateShortcuts;
             public bool Suspended;
             public bool FillMode;
         }
@@ -1696,7 +1805,9 @@ namespace WindowsLANRemoteControlHost
                 keyboardCaptureEnabled &&
                 IsHandleCreated &&
                 !IsDisposed &&
-                IsOurForegroundWindow())
+                IsOurForegroundWindow() &&
+                GetAncestor(GetForegroundWindow(), GaRoot) == Handle &&
+                (nativeToolbar == null || !nativeToolbar.MenuIsOpen))
             {
                 LowLevelKeyboardInput input = (LowLevelKeyboardInput)Marshal.PtrToStructure(
                     lParam,
@@ -1707,7 +1818,18 @@ namespace WindowsLANRemoteControlHost
                 {
                     return CallNextHookEx(keyboardHook, code, wParam, lParam);
                 }
-                ForwardNativeKey(input.ScanCode, (input.Flags & LlkhfExtended) != 0, keyDown);
+                uint scan = input.ScanCode;
+                bool extended = (input.Flags & LlkhfExtended) != 0;
+                // Some vendor mouse macros synthesize a virtual key without a
+                // scan code. Preserve their keyboard layout and extended bit.
+                if (scan == 0 && (input.Flags & LlkhfInjected) != 0)
+                {
+                    uint mapped = MapVirtualKey(input.VirtualKey, 4); // MAPVK_VK_TO_VSC_EX
+                    scan = mapped & 0xFF;
+                    extended = extended || (mapped >> 8) == 0xE0;
+                }
+                if (scan < 1 || scan > 255) return CallNextHookEx(keyboardHook, code, wParam, lParam);
+                ForwardNativeKey(scan, extended, keyDown);
                 return new IntPtr(1);
             }
             return CallNextHookEx(keyboardHook, code, wParam, lParam);
@@ -1726,29 +1848,42 @@ namespace WindowsLANRemoteControlHost
                 {
                     return;
                 }
-                string keyId = scanCode.ToString() + ":" + (extended ? "1" : "0");
-                if (keyDown)
+                if (session.TranslateShortcuts)
                 {
-                    nativePressedKeys[keyId] = new NativeKeyEvent
-                    {
-                        ScanCode = scanCode,
-                        Extended = extended,
-                        KeyDown = true
-                    };
+                    shortcutTranslator.Forward(scanCode, extended, keyDown,
+                        nativePressedButtons.Count != 0, SendNativeKeyUnsafe);
                 }
-                else
+                else SendNativeKeyUnsafe(scanCode, extended, keyDown);
+            }
+        }
+
+        // Must be called with nativeInputLock held. Track keys actually sent
+        // to the peer so blur, disconnect and mode changes can release them.
+        private void SendNativeKeyUnsafe(uint scanCode, bool extended, bool keyDown)
+        {
+            string keyId = scanCode.ToString() + ":" + (extended ? "1" : "0");
+            bool releaseHeld = !keyDown && nativePressedKeys.ContainsKey(keyId);
+            if (!EnqueueNativeInputUnsafe(
+                nativeInputSession,
+                new Dictionary<string, object>
                 {
-                    nativePressedKeys.Remove(keyId);
-                }
-                EnqueueNativeInputUnsafe(
-                    session,
-                    new Dictionary<string, object>
-                    {
-                        { "type", keyDown ? "native_key_down" : "native_key_up" },
-                        { "scan_code", (int)scanCode },
-                        { "extended", extended }
-                    },
-                    false);
+                    { "type", keyDown ? "native_key_down" : "native_key_up" },
+                    { "scan_code", (int)scanCode },
+                    { "extended", extended }
+                },
+                false, releaseHeld)) return;
+            if (keyDown)
+            {
+                nativePressedKeys[keyId] = new NativeKeyEvent
+                {
+                    ScanCode = scanCode,
+                    Extended = extended,
+                    KeyDown = true
+                };
+            }
+            else
+            {
+                nativePressedKeys.Remove(keyId);
             }
         }
 
@@ -1831,6 +1966,10 @@ namespace WindowsLANRemoteControlHost
                 lastRemoteX = remoteX;
                 lastRemoteY = remoteY;
 
+                if (session.TranslateShortcuts && inside &&
+                    (message == WmLButtonDown || message == WmRButtonDown || message == WmMButtonDown ||
+                     message == WmXButtonDown || message == WmMouseWheel || message == WmMouseHWheel))
+                    shortcutTranslator.BeforeMouseAction(SendNativeKeyUnsafe);
                 if (message == WmMouseMove)
                 {
                     EnqueueNativeInputUnsafe(
@@ -1865,11 +2004,10 @@ namespace WindowsLANRemoteControlHost
                         bool wasPressed = nativePressedButtons.Contains(button);
                         if (down && inside)
                         {
-                            nativePressedButtons.Add(button);
-                            EnqueueNativeInputUnsafe(
-                                session,
-                                MousePayload("mouse_down", remoteX, remoteY, button, 0, session.Monitor),
-                                false);
+                            if (!session.KeyboardEnabled) FocusRemoteSurface();
+                            if (EnqueueNativeInputUnsafe(session,
+                                MousePayload("mouse_down", remoteX, remoteY, button, 0, session.Monitor), false))
+                                nativePressedButtons.Add(button);
                             swallow = true;
                         }
                         else if (!down && (inside || wasPressed))
@@ -1878,7 +2016,7 @@ namespace WindowsLANRemoteControlHost
                             EnqueueNativeInputUnsafe(
                                 session,
                                 MousePayload("mouse_up", remoteX, remoteY, button, 0, session.Monitor),
-                                false);
+                                false, wasPressed);
                             swallow = true;
                         }
                     }
@@ -1887,6 +2025,19 @@ namespace WindowsLANRemoteControlHost
             return swallow
                 ? new IntPtr(1)
                 : CallNextHookEx(mouseHook, code, wParam, lParam);
+        }
+
+        private void FocusRemoteSurface()
+        {
+            // A captured click never reaches WebView's DOM pointer handler.
+            // Restore focus only on this still-active, non-modal control view.
+            if (IsDisposed || !IsHandleCreated) return;
+            BeginInvoke(new Action(delegate {
+                if (IsDisposed || browser.CoreWebView2 == null) return;
+                browser.CoreWebView2.ExecuteScriptAsync(
+                    "if(document.hasFocus() && !document.querySelector('#fileModal.show')) " +
+                    "document.getElementById('remoteStage')?.focus();");
+            }));
         }
 
         private bool IsOurForegroundWindow()
@@ -2133,11 +2284,15 @@ namespace WindowsLANRemoteControlHost
             }
         }
 
-        private void EnqueueNativeInputUnsafe(
+        private bool EnqueueNativeInputUnsafe(
             NativeInputSession session,
             Dictionary<string, object> payload,
-            bool mouseMove)
+            bool mouseMove,
+            bool releaseHeld = false)
         {
+            // Reserve releases for keys/buttons whose down event was queued.
+            // At saturation, rejected downs never become held inputs.
+            if (!mouseMove && !releaseHeld && nativeInputQueue.Count >= 512) return false;
             NativeInputMessage message = new NativeInputMessage
             {
                 Session = session,
@@ -2148,11 +2303,12 @@ namespace WindowsLANRemoteControlHost
             {
                 pendingNativeMouseMove = message;
             }
-            else if (nativeInputQueue.Count < 512)
+            else
             {
                 nativeInputQueue.Enqueue(message);
             }
             nativeInputSignal.Set();
+            return true;
         }
 
         private void NotifyNativeInputTransport(bool sent)
@@ -2245,11 +2401,20 @@ namespace WindowsLANRemoteControlHost
                 RemoteWidth = remoteWidth,
                 RemoteHeight = remoteHeight,
                 KeyboardEnabled = ReadBoolean(values, "keyboard_enabled", false),
+                TranslateShortcuts = ReadBoolean(values, "target_macos", false) &&
+                    ReadBoolean(values, "translate_shortcuts", true),
                 Suspended = ReadBoolean(values, "suspended", false),
                 FillMode = String.Equals(ReadString(values, "scale_mode"), "fill", StringComparison.Ordinal)
             };
             lock (nativeInputLock)
             {
+                NativeInputSession previous = nativeInputSession;
+                if (previous != null && (previous.Endpoint != session.Endpoint ||
+                    previous.Token != session.Token || previous.Monitor != session.Monitor ||
+                    previous.TranslateShortcuts != session.TranslateShortcuts ||
+                    (!previous.Suspended && session.Suspended) ||
+                    (previous.KeyboardEnabled && !session.KeyboardEnabled)))
+                    ReleaseNativePressedInputs();
                 nativeInputSession = session;
                 pendingNativeMouseMove = null;
             }
@@ -2647,6 +2812,7 @@ namespace WindowsLANRemoteControlHost
         {
             lock (nativeInputLock)
             {
+                shortcutTranslator.Clear();
                 NativeInputSession session = nativeInputSession;
                 if (session == null)
                 {
@@ -2663,7 +2829,7 @@ namespace WindowsLANRemoteControlHost
                             { "scan_code", (int)key.ScanCode },
                             { "extended", key.Extended }
                         },
-                        false);
+                        false, true);
                 }
                 nativePressedKeys.Clear();
             }
@@ -2673,6 +2839,7 @@ namespace WindowsLANRemoteControlHost
         {
             lock (nativeInputLock)
             {
+                shortcutTranslator.Clear();
                 NativeInputSession session = nativeInputSession;
                 pendingNativeMouseMove = null;
                 if (session == null)
@@ -2691,7 +2858,7 @@ namespace WindowsLANRemoteControlHost
                             { "scan_code", (int)key.ScanCode },
                             { "extended", key.Extended }
                         },
-                        false);
+                        false, true);
                 }
                 foreach (int button in nativePressedButtons)
                 {
@@ -2704,7 +2871,7 @@ namespace WindowsLANRemoteControlHost
                             button,
                             0,
                             session.Monitor),
-                        false);
+                        false, true);
                 }
                 nativePressedKeys.Clear();
                 nativePressedButtons.Clear();

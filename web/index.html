@@ -48,6 +48,14 @@
     html.remote-window-root #pairModal,
     html.remote-window-root .toast { display: none !important; }
 
+    .mac-only { display: none !important; }
+    body.macos .windows-only, body.macos .window-titlebar,
+    html.remote-window-root body.macos .remote-titlebar { display: none !important; }
+    body.macos .mac-only.setting-row { display: flex !important; }
+    body.macos .app { grid-template-rows: 0 58px 1fr; border: 0; border-radius: 0; }
+    body.macos .remote-session.remote-titlebar-visible { --remote-titlebar-offset: 0px; }
+    [hidden] { display: none !important; }
+
     button, input { font: inherit; }
     button { color: inherit; }
     svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
@@ -762,6 +770,8 @@
     .remote-toolbar .button:hover { border-color: rgba(255,255,255,.18); background: rgba(255,255,255,.12); box-shadow: inset 0 1px rgba(255,255,255,.08); }
     .remote-toolbar .button span { display: none; }
     .remote-toolbar .button svg { width: 20px; height: 20px; }
+    .remote-toolbar #shortcutButton { width: auto; min-width: 51px; }
+    #shortcutButton b { font-size: 11px; letter-spacing: -.25px; }
     .remote-toolbar .button.active { border-color: transparent; background: transparent; color: #81dfb7; box-shadow: none; }
     .remote-toolbar .button.active:hover { border-color: rgba(82, 201, 153, .42); background: rgba(30, 126, 91, .22); }
     .remote-status {
@@ -1372,7 +1382,7 @@
       <div class="details-empty" id="detailsEmpty"><div><svg><use href="#i-monitor"/></svg><div>选择一台设备</div></div></div>
       <section class="device-detail" id="deviceDetail">
         <div class="detail-title">
-          <span class="device-platform"><svg><use href="#i-windows"/></svg></span>
+          <span class="device-platform"><svg><use id="detailPlatformIcon" href="#i-monitor"/></svg></span>
           <div class="detail-name"><strong id="detailName"></strong><span id="detailState"></span></div>
         </div>
         <div class="preview" id="detailPreview">
@@ -1450,7 +1460,9 @@
           <div class="settings-card">
             <div class="setting-row"><div class="setting-copy"><strong>允许局域网发现</strong></div><label class="switch"><input id="settingDiscovery" type="checkbox" aria-label="允许局域网发现"><span></span></label></div>
             <div class="setting-row"><div class="setting-copy"><strong>仅允许桌面观看</strong></div><label class="switch"><input id="settingViewOnly" type="checkbox" aria-label="仅允许桌面观看"><span></span></label></div>
-            <div class="setting-row"><div class="setting-copy"><strong>允许锁屏与安全桌面控制 <span class="setting-inline-status warning" id="secureDesktopStatus">服务未安装</span></strong></div><label class="switch"><input id="settingSecureDesktop" type="checkbox" aria-label="允许锁屏与安全桌面控制"><span></span></label></div>
+            <div class="setting-row mac-only"><div class="setting-copy"><strong>屏幕录制 <span class="setting-inline-status" id="screen_recordingStatus"></span></strong><small>允许其他设备观看本机屏幕。在系统设置「隐私与安全性」中授权。</small></div><button type="button" class="button compact" data-permission="screen_recording">设置权限</button></div>
+            <div class="setting-row mac-only"><div class="setting-copy"><strong>辅助功能 <span class="setting-inline-status" id="accessibilityStatus"></span></strong><small>允许其他设备操作本机键盘和鼠标。</small></div><button type="button" class="button compact" data-permission="accessibility">设置权限</button></div>
+            <div class="setting-row windows-only"><div class="setting-copy"><strong>允许锁屏与安全桌面控制 <span class="setting-inline-status warning" id="secureDesktopStatus">服务未安装</span></strong></div><label class="switch"><input id="settingSecureDesktop" type="checkbox" aria-label="允许锁屏与安全桌面控制"><span></span></label></div>
             <div class="setting-row"><div class="setting-copy"><strong>记住临时访问码直到失效</strong></div><label class="switch"><input id="settingRememberCodes" type="checkbox" aria-label="记住临时访问码直到失效"><span></span></label></div>
           </div>
         </section>
@@ -1459,6 +1471,7 @@
           <h4 class="settings-section-title"><svg><use href="#i-eye"/></svg>远程体验</h4>
           <div class="settings-card">
             <div class="setting-row"><div class="setting-copy"><strong>远程画面最高帧率</strong><small>30 / 60 / 120 FPS 仅为上限；设备负载过高时优先保画质并自动降低实际帧率</small></div><select class="setting-select" id="settingControlFps" aria-label="远程画面最高帧率"><option value="30">最高 30 FPS</option><option value="60">最高 60 FPS</option><option value="120">最高 120 FPS</option></select></div>
+            <div class="setting-row"><div class="setting-copy"><strong>跨系统快捷键转换</strong><small>控制 Windows 时用 ⌘C 复制，控制 Mac 时用 Ctrl+C 复制。对字母、数字、标点组合生效。</small></div><label class="switch"><input id="settingTranslateShortcuts" type="checkbox" checked aria-label="跨系统快捷键转换"><span></span></label></div>
             <div class="setting-row"><div class="setting-copy"><strong>远程画质</strong><small>清晰优先保留文字与细节；均衡和流畅可降低编码压力</small></div><select class="setting-select" id="settingControlQuality" aria-label="远程画质"><option value="clear">清晰</option><option value="balanced">均衡</option><option value="smooth">流畅</option></select></div>
             <div class="setting-row"><div class="setting-copy"><strong>断开远控时自动锁定远端电脑</strong></div><label class="switch"><input id="settingLockRemoteOnDisconnect" type="checkbox" aria-label="断开远控时自动锁定远端电脑"><span></span></label></div>
             <div class="setting-row"><div class="setting-copy"><strong>减少界面动效</strong></div><label class="switch"><input id="settingReduceMotion" type="checkbox" aria-label="减少界面动效"><span></span></label></div>
@@ -1468,13 +1481,13 @@
         <section class="settings-section">
           <h4 class="settings-section-title"><svg><use href="#i-settings"/></svg>系统</h4>
           <div class="settings-card">
-            <div class="setting-row"><div class="setting-copy"><strong>登录 Windows 后启动</strong></div><label class="switch"><input id="settingLaunchAtLogin" type="checkbox" aria-label="登录 Windows 后启动"><span></span></label></div>
+            <div class="setting-row windows-only"><div class="setting-copy"><strong>登录 Windows 后启动</strong></div><label class="switch"><input id="settingLaunchAtLogin" type="checkbox" aria-label="登录 Windows 后启动"><span></span></label></div>
             <div class="setting-row"><div class="setting-copy"><strong>启动时最大化</strong></div><label class="switch"><input id="settingStartMaximized" type="checkbox" aria-label="启动时最大化"><span></span></label></div>
-            <div class="setting-row"><div class="setting-copy"><strong>关闭主窗口时隐藏到系统托盘</strong></div><label class="switch"><input id="settingCloseToTray" type="checkbox" aria-label="关闭主窗口时隐藏到系统托盘"><span></span></label></div>
+            <div class="setting-row windows-only"><div class="setting-copy"><strong>关闭主窗口时隐藏到系统托盘</strong></div><label class="switch"><input id="settingCloseToTray" type="checkbox" aria-label="关闭主窗口时隐藏到系统托盘"><span></span></label></div>
           </div>
         </section>
 
-        <section class="settings-section">
+        <section class="settings-section windows-only">
           <h4 class="settings-section-title"><svg><use href="#i-refresh"/></svg>软件更新</h4>
           <div class="settings-card">
             <div class="setting-row"><div class="setting-copy"><strong>自动检查 GitHub 最新版本</strong></div><label class="switch"><input id="settingAutoUpdate" type="checkbox" aria-label="自动检查 GitHub 最新版本"><span></span></label></div>
@@ -1494,7 +1507,7 @@
       </div>
       <div class="dialog-password-row"><input class="code-input" id="codeInput" type="password" aria-label="临时访问码或永久访问密码" placeholder="临时访问码或永久访问密码" autocomplete="off" spellcheck="false"><button class="button password-toggle" type="button" data-password-toggle data-target="codeInput" aria-pressed="false">显示</button></div>
       <div class="dialog-options">
-        <label class="dialog-check"><input id="rememberPermanentAccess" type="checkbox" checked>如果验证为永久访问密码，使用 Windows 加密后长期记住</label>
+        <label class="dialog-check"><input id="rememberPermanentAccess" type="checkbox" checked><span id="rememberAccessLabel">在本机加密保存永久访问密码</span></label>
         <div id="lockCredentialOptions">
           <div class="dialog-subtitle">锁屏自动输入（可选）</div>
           <div class="dialog-password-row"><input class="code-input" id="lockPasswordInput" type="password" maxlength="128" aria-label="对方 Windows 锁屏密码" placeholder="对方 Windows 锁屏密码" autocomplete="off"><button class="button password-toggle" type="button" data-password-toggle data-target="lockPasswordInput" aria-pressed="false">显示</button></div>
@@ -1526,6 +1539,7 @@
       <button class="remote-fps-control" id="fpsLimitControl" type="button" title="帧率上限" aria-haspopup="listbox" aria-expanded="false"><span id="fpsLimitLabel">60 FPS</span></button>
       <button class="remote-quality-control" id="qualityControl" type="button" title="画质" aria-haspopup="listbox" aria-expanded="false"><span id="qualityLabel">清晰</span></button>
       <button class="button" id="keyboardButton" title="键盘控制"><svg><use href="#i-keyboard"/></svg><span>键盘</span></button>
+      <button class="button" id="shortcutButton" aria-label="跨系统快捷键转换" aria-pressed="true" title="跨系统快捷键转换" hidden><b aria-hidden="true">⌘⇄Ctrl</b></button>
       <button class="button" id="clipboardButton" title="剪贴板同步"><svg><use href="#i-clipboard"/></svg><span>剪贴板</span></button>
       <button class="button" id="remoteFileButton" title="远程文件"><svg><use href="#i-folder"/></svg><span>远程文件</span></button>
       <button class="button" id="lockRemoteButton" title="锁定远端电脑"><svg><use href="#i-unlock"/></svg><span>锁屏</span></button>
@@ -1627,6 +1641,12 @@
       cursorReconnectTimer: 0,
       cursorStreamRevision: 0,
       cursorAbortController: null,
+      // The translated modifier is held only after the following physical key
+      // tells us whether this is an editing shortcut, mouse chord or system key.
+      shortcutModifiers: new Map(),
+      shortcutSavePending: false,
+      shortcutSaveRevision: 0,
+      savedShortcutPreference: true,
       remoteCursor: null,
       cursorOwner: "controller",
       toastTimer: 0,
@@ -1662,13 +1682,21 @@
       settingsSaveRevision: 0,
       settingsSaveTimer: 0,
       outgoingSessions: [],
-      settings: {control_fps_limit: 60, control_quality: "clear", remember_codes: true, close_to_tray: true, lock_remote_on_disconnect: false, auto_check_updates: true, auto_install_updates: true},
+      settings: {translate_shortcuts: true, control_fps_limit: 60, control_quality: "clear", remember_codes: true, close_to_tray: true, lock_remote_on_disconnect: false, auto_check_updates: true, auto_install_updates: true},
       latestUpdate: null,
       autoUpdateStartedForVersion: ""
     };
 
     function escapeHtml(value) {
       return String(value ?? "").replace(/[&<>'"]/g, (char) => ({"&":"&amp;", "<":"&lt;", ">":"&gt;", "'":"&#39;", "\"":"&quot;"}[char]));
+    }
+
+    function isMac(os) {
+      return /^(macOS|Darwin|Mac OS X)\b/i.test(os || "");
+    }
+
+    function platformIcon(os) {
+      return /^Windows/i.test(os || "Windows") ? "#i-windows" : "#i-monitor";
     }
 
     function deviceOrigin(device) {
@@ -1813,8 +1841,67 @@
       scope.querySelectorAll("[data-password-toggle]").forEach((button) => setPasswordVisibility(button, false));
     }
 
-    function applySettings(settings) {
-      state.settings = {...state.settings, ...settings};
+    function renderMacPermissions(permissions = {}) {
+      for (const button of document.querySelectorAll("[data-permission]")) {
+        const granted = permissions[button.dataset.permission] === true;
+        const label = $(button.dataset.permission + "Status");
+        label.textContent = granted ? "已允许" : "需要授权";
+        label.classList.toggle("warning", !granted);
+        button.hidden = granted;
+      }
+    }
+
+    async function refreshWindowSettings() {
+      if (state.shortcutSavePending) return;
+      const revision = state.shortcutSaveRevision;
+      try {
+        const response = await fetch("/api/settings", {cache: "no-store"});
+        if (!response.ok) return;
+        const settings = (await response.json()).settings;
+        if (!settings) return;
+        readShortcutPreference(settings.translate_shortcuts, revision);
+        if (isMac(settings.platform)) renderMacPermissions(settings.permissions);
+      } catch {}
+    }
+
+    for (const button of document.querySelectorAll("[data-permission]")) {
+      button.addEventListener("click", async () => {
+        button.disabled = true;
+        try {
+          const response = await fetch("/api/macos/permission", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({kind: button.dataset.permission})
+          });
+          const result = await response.json();
+          if (!response.ok || !result.ok) throw new Error(result.error || "无法打开系统权限设置");
+          renderMacPermissions(result.permissions);
+          if (!result.permissions?.[button.dataset.permission]) showToast("请在系统设置中允许 LAN Remote，并按系统提示重新打开应用");
+        } catch (error) {
+          showToast(error.message);
+        } finally {
+          button.disabled = false;
+        }
+      });
+    }
+    window.addEventListener("focus", refreshWindowSettings);
+
+    function readShortcutPreference(value, revision) {
+      if (typeof value !== "boolean" || state.shortcutSavePending || revision !== state.shortcutSaveRevision) return;
+      state.savedShortcutPreference = value;
+      applyShortcutPreference(value);
+    }
+
+    function applySettings(settings, shortcutRevision = state.shortcutSaveRevision) {
+      const {translate_shortcuts, ...otherSettings} = settings;
+      readShortcutPreference(translate_shortcuts, shortcutRevision);
+      state.settings = {...state.settings, ...otherSettings};
+      const mac = isMac(state.settings.platform);
+      document.body.classList.toggle("macos", mac);
+      if (mac) {
+        renderMacPermissions(state.settings.permissions);
+        $("rememberAccessLabel").textContent = "在本机钥匙串中保存永久访问密码";
+      }
       $("settingDeviceName").value = state.settings.device_name || "";
       $("settingDiscovery").checked = Boolean(state.settings.discovery_enabled);
       $("settingViewOnly").checked = Boolean(state.settings.view_only);
@@ -1888,11 +1975,12 @@
     }
 
     async function loadSettings() {
+      const shortcutRevision = state.shortcutSaveRevision;
       try {
         const response = await fetch("/api/settings", {cache: "no-store"});
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const payload = await response.json();
-        applySettings(payload.settings || {});
+        applySettings(payload.settings || {}, shortcutRevision);
       } catch (error) {
         showToast(`设置加载失败：${error.message}`);
       }
@@ -2005,6 +2093,7 @@
       $("app").classList.add("settings-mode");
       $("railDevices").classList.remove("active");
       $("railSettings").classList.add("active");
+      refreshWindowSettings();
     }
 
     async function checkForUpdates(silent = false) {
@@ -2117,7 +2206,7 @@
       $("deviceList").innerHTML = visible.map((device) => `
         <div class="device-row ${device.id === state.selectedId ? "selected" : ""}" data-id="${escapeHtml(device.id)}" role="option" aria-selected="${device.id === state.selectedId}" tabindex="0">
           <div class="device-main">
-            <span class="device-platform"><svg><use href="#i-windows"/></svg></span>
+            <span class="device-platform" title="${escapeHtml(device.os || "Windows")}"><svg><use href="${platformIcon(device.os)}"/></svg></span>
             <span class="device-name" title="${escapeHtml(device.name)}">${escapeHtml(device.name)}${device.is_self ? '<span class="local-tag">本机</span>' : ""}${device.view_only ? '<span class="mode-tag">只读</span>' : ""}</span>
           </div>
           <span class="cell-muted device-address">${escapeHtml(device.ip)}:${device.port}</span>
@@ -2141,6 +2230,7 @@
         releaseDevicePreviewImage();
         return;
       }
+      $("detailPlatformIcon").setAttribute("href", platformIcon(device.os));
       $("detailName").textContent = device.name;
       $("detailState").textContent = device.busy
         ? `${device.is_self ? "本机" : "局域网设备"} · ${device.busy_mode === "view" ? "正在被观看" : "正在被控制"}`
@@ -2223,7 +2313,7 @@
       $("pairDescription").textContent = fileMode
         ? "验证后直接浏览和传输这台电脑上的文件"
         : "可输入目标电脑的临时访问码或永久访问密码";
-      $("lockCredentialOptions").hidden = fileMode;
+      $("lockCredentialOptions").hidden = fileMode || isMac(device.os) || isMac(state.settings.platform);
       $("pairSubmit").textContent = fileMode ? "打开" : "连接";
       $("pairError").textContent = "";
       resetPasswordVisibility($("pairModal"));
@@ -2285,6 +2375,16 @@
           throw new Error("访问码或永久访问密码不正确");
         }
         if (!response.ok) throw new Error(result.error || `连接失败（${response.status}）`);
+        if (typeof result.os === "string") device.os = result.os;
+        if (Array.isArray(result.video_capabilities)) device.video_capabilities = result.video_capabilities;
+        if (state.pairMode !== "files" && isMac(device.os)) {
+          if (result.permissions?.screen_recording === false) {
+            throw new Error("请先在对方 Mac 的 LAN Remote 设置中允许屏幕录制，再连接");
+          }
+          if (state.pairMode === "control" && result.permissions?.accessibility === false) {
+            throw new Error("对方 Mac 尚未允许辅助功能。可返回选择桌面观看，或在对方授权后重试");
+          }
+        }
         if (result.auth_method === "temporary" && state.settings.remember_codes) {
           sessionStorage.setItem(`lan-remote-token:${device.id}`, JSON.stringify({
             token,
@@ -2302,7 +2402,7 @@
           }
         }
 
-        if (state.pairMode !== "files" && window.pywebview?.api?.save_lock_password) {
+        if (!$("lockCredentialOptions").hidden && window.pywebview?.api?.save_lock_password) {
           const lockPassword = $("lockPasswordInput").value;
           if ($("rememberLockPassword").checked) {
             if (lockPassword) await window.pywebview.api.save_lock_password(device.id, lockPassword, device.name);
@@ -2374,6 +2474,7 @@
       resetScreenStream();
       stopRemoteCursorTracking();
       resetInputTransport();
+      state.shortcutModifiers.clear();
       state.remotePressedKeys.clear();
       state.remotePressedNativeKeys.clear();
       state.remotePressedButtons.clear();
@@ -2424,7 +2525,9 @@
       setRemoteScaleMode("fill", false);
       $("clipboardButton").style.display = viewOnly ? "none" : "inline-flex";
       $("remoteFileButton").style.display = viewOnly ? "none" : "inline-flex";
-      $("lockRemoteButton").style.display = viewOnly ? "none" : "inline-flex";
+      $("lockRemoteButton").style.display = viewOnly || isMac(device.os) ? "none" : "inline-flex";
+      $("shortcutButton").hidden = viewOnly || !crossPlatformSession();
+      applyShortcutPreference(state.settings.translate_shortcuts);
       $("keyboardButton").classList.toggle("active", state.keyboardEnabled);
       $("remoteStage").classList.toggle("controlling", !viewOnly);
       $("remoteHint").classList.remove("hidden");
@@ -2463,6 +2566,7 @@
       if (
         lockOnDisconnect &&
         state.settings.lock_remote_on_disconnect &&
+        !isMac(state.session?.device.os) &&
         state.session?.connected &&
         !state.session.viewOnly
       ) {
@@ -2609,6 +2713,8 @@
         quality: sessionControlQuality(session),
         scale_mode: sessionScaleMode(session),
         keyboard: Boolean(state.keyboardEnabled),
+        translate_shortcuts: state.settings.translate_shortcuts !== false,
+        target_macos: isMac(session?.device.os),
         clipboard: Boolean($("clipboardSend").checked || $("clipboardReceive").checked),
         fullscreen: document.body.classList.contains("remote-fullscreen"),
         status_error: $("remoteStatus").classList.contains("error"),
@@ -2643,6 +2749,8 @@
         applyControlQuality(value || "clear");
       } else if (action === "scale_mode") {
         setRemoteScaleMode(value);
+      } else if (action === "translate_shortcuts") {
+        $("shortcutButton").click();
       } else if (action === "keyboard") {
         $("keyboardButton").click();
       } else if (action === "clipboard") {
@@ -3229,14 +3337,16 @@
       return state.monitors.find((monitor) => monitor.id === (session?.monitorId || "all")) || null;
     }
 
-    function markScreenReady(session, image) {
+    function markScreenReady(session, image, transport = "MJPEG") {
       const monitor = selectedMonitorGeometry(session);
       const fpsLimit = sessionControlFps(session);
       state.remoteFrameWidth = Number(monitor?.width) || image.naturalWidth;
       state.remoteFrameHeight = Number(monitor?.height) || image.naturalHeight;
       $("remoteHint").classList.add("hidden");
       setRemoteStatus(
-        `MJPEG · ${controlQualityLabel(sessionControlQuality(session))} · 画质优先自适应 · ${monitor?.label || "远端屏幕"} · ${state.remoteFrameWidth} × ${state.remoteFrameHeight} · 最高 ${fpsLimit} FPS`
+        transport === "snapshot"
+          ? `旧版 Windows 兼容画面 · ${monitor?.label || "远端屏幕"} · ${state.remoteFrameWidth} × ${state.remoteFrameHeight}`
+          : `${transport} · ${controlQualityLabel(sessionControlQuality(session))} · ${monitor?.label || "远端屏幕"} · ${state.remoteFrameWidth} × ${state.remoteFrameHeight} · 最高 ${fpsLimit} FPS`
       );
       scheduleNativeInputSync();
       updateRemoteCursorOverlay();
@@ -3503,7 +3613,66 @@
       pollNativeVideoStatus(session, revision);
     }
 
-    function startDesktopScreenStream(session) {
+    function usesWindowsNativeVideo(session) {
+      return remoteWindowMode && !isMac(state.settings.platform) && !isMac(session.device.os) &&
+        session.device.video_capabilities?.includes("native_h264_v1") &&
+        typeof window.pywebview?.api?.configure_native_video === "function";
+    }
+
+    async function startLegacyDesktopFrames(session) {
+      // Version 1.3 Windows serves ordinary desktops through /screen but
+      // rejects ordinary-desktop MJPEG streams. Keep only one frame in flight.
+      const revision = state.frameRequestRevision;
+      const controller = new AbortController();
+      const monitor = encodeURIComponent(session.monitorId || "all");
+      const active = () => revision === state.frameRequestRevision && session === state.session && session.connected;
+      state.screenAbortController = controller;
+      state.loadingFrame = true;
+      let first = true;
+      while (active()) {
+        const started = performance.now();
+        let nextUrl = "";
+        let delay = 1000 / Math.min(15, sessionControlFps(session));
+        const timeout = setTimeout(() => controller.abort(), 5000);
+        try {
+          const response = await fetch(endpoint(`/screen?monitor=${monitor}&cursor=0`), {
+            cache: "no-store", signal: controller.signal
+          });
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          nextUrl = URL.createObjectURL(await response.blob());
+          const frame = new Image();
+          frame.src = nextUrl;
+          await frame.decode();
+          if (!active()) break;
+          $("remoteScreen").src = nextUrl;
+          releaseFrameObjectUrl();
+          state.frameObjectUrl = nextUrl;
+          nextUrl = "";
+          if (first) {
+            first = false;
+            markScreenReady(session, frame, "snapshot");
+          }
+        } catch {
+          if (!active()) break;
+          setRemoteStatus("兼容画面连接中断，正在重试…", true);
+          first = true;
+          delay = 750;
+        } finally {
+          clearTimeout(timeout);
+          if (nextUrl) URL.revokeObjectURL(nextUrl);
+        }
+        if (controller.signal.aborted) {
+          if (active()) {
+            state.loadingFrame = false;
+            state.refreshTimer = setTimeout(refreshScreen, 750);
+          }
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, Math.max(0, delay - (performance.now() - started))));
+      }
+    }
+
+    function startDesktopScreenStream(session, desktop = false) {
       const revision = state.frameRequestRevision;
       const monitorId = session.monitorId || "all";
       const fpsLimit = sessionControlFps(session);
@@ -3545,7 +3714,7 @@
         state.refreshTimer = setTimeout(refreshScreen, 350);
       };
       image.src = endpoint(
-        `/screen-stream?monitor=${encodeURIComponent(monitorId)}&cursor=0&fps=${fpsLimit}&quality=${encodeURIComponent(quality)}&t=${Date.now()}`
+        `/screen-stream?monitor=${encodeURIComponent(monitorId)}${desktop ? "&desktop=1" : ""}&cursor=0&fps=${fpsLimit}&quality=${encodeURIComponent(quality)}&t=${Date.now()}`
       );
       waitForFirstFrame();
     }
@@ -3568,19 +3737,21 @@
         openPair(mode);
         return;
       }
-      const nativeAdvertised = Array.isArray(session.device.video_capabilities) &&
-        session.device.video_capabilities.includes("native_h264_v1");
-      if (remoteRequiresSecureMjpeg()) {
-        startMjpegFallback(session, "远端处于锁屏或安全桌面", true);
-      } else if (remoteWindowMode && nativeAdvertised && window.pywebview?.api?.configure_native_video) {
-        startNativeVideo(session);
+      const legacy = !usesWindowsNativeVideo(session) && !isMac(session.device.os) &&
+        !session.device.video_capabilities?.includes("mjpeg_desktop_v1");
+      $("fpsLimitControl").style.display = $("qualityControl").style.display = legacy ? "none" : "inline-flex";
+      if (usesWindowsNativeVideo(session)) {
+        if (remoteRequiresSecureMjpeg()) {
+          startMjpegFallback(session, "远端处于锁屏或安全桌面", true);
+        } else {
+          startNativeVideo(session);
+        }
+      } else if (isMac(session.device.os) || session.device.video_capabilities?.includes("mjpeg_desktop_v1")) {
+        state.nativeVideoPhase = "desktop-mjpeg";
+        startDesktopScreenStream(session, true);
       } else {
-        state.nativeVideoPhase = "unavailable";
-        state.loadingFrame = false;
-        setRemoteStatus(
-          nativeAdvertised ? "原生视频控制窗口暂时不可用" : "对端未提供低延迟原生视频，请升级两端",
-          true
-        );
+        state.nativeVideoPhase = "legacy";
+        startLegacyDesktopFrames(session);
       }
     }
 
@@ -3810,11 +3981,11 @@
           // the session is view-only.
           setRemoteUnlockVisible(locked);
           const isSecure = locked || secureDesktop;
-          if (!wasSecure && isSecure && state.nativeVideoPhase !== "fallback") {
+          if (usesWindowsNativeVideo(session) && !wasSecure && isSecure && state.nativeVideoPhase !== "fallback") {
             startMjpegFallback(session, "远端进入锁屏或安全桌面", true);
           }
           if (
-            wasSecure &&
+            usesWindowsNativeVideo(session) && wasSecure &&
             !isSecure &&
             state.nativeVideoDiagnostics?.transport === "mjpeg_v1"
           ) {
@@ -3837,7 +4008,7 @@
     function startRemoteLockMonitoring(session) {
       clearTimeout(state.remoteLockStatusTimer);
       state.remoteLockStatusTimer = 0;
-      if (!session?.connected) {
+      if (!session?.connected || isMac(session.device.os)) {
         setRemoteUnlockVisible(false);
         return;
       }
@@ -3937,7 +4108,10 @@
           endpoint: `${deviceOrigin(session.device)}/input`,
           token: session.token,
           monitor: session.monitorId || "all",
-          keyboard_enabled: Boolean(state.keyboardEnabled && !suspended),
+          keyboard_enabled: Boolean(state.keyboardEnabled && !suspended &&
+            document.hasFocus() && document.activeElement === $("remoteStage")),
+          translate_shortcuts: state.settings.translate_shortcuts !== false,
+          target_macos: isMac(session.device.os),
           suspended,
           ...nativeInputLayout()
         }));
@@ -4140,24 +4314,172 @@
       return false;
     }
 
+    function crossPlatformSession() {
+      const device = state.session?.device;
+      return Boolean(device && isMac(state.settings.platform) !== isMac(device.os));
+    }
+
+    function applyShortcutPreference(enabled) {
+      enabled = enabled !== false;
+      if (enabled !== state.settings.translate_shortcuts) {
+        releaseAllRemoteInput();
+        state.settings.translate_shortcuts = enabled;
+        scheduleNativeInputSync();
+        requestAnimationFrame(syncNativeOverlayState);
+      }
+      $("settingTranslateShortcuts").checked = enabled;
+      $("shortcutButton").classList.toggle("active", enabled);
+      $("shortcutButton").setAttribute("aria-pressed", String(enabled));
+      $("shortcutButton").title = `跨系统快捷键转换已${enabled ? "开启" : "关闭"}`;
+    }
+
+    async function saveShortcutPreference(enabled) {
+      applyShortcutPreference(enabled);
+      const revision = ++state.shortcutSaveRevision;
+      state.shortcutSavePending = true;
+      state.settingsSaveQueue = state.settingsSaveQueue.catch(() => {}).then(async () => {
+        try {
+          const response = await fetch("/api/settings", {
+            method: "POST", headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({translate_shortcuts: enabled})
+          });
+          const result = await response.json().catch(() => ({}));
+          if (!response.ok || result.ok === false) throw new Error(result.error || `HTTP ${response.status}`);
+          const saved = result.settings?.translate_shortcuts;
+          if (typeof saved !== "boolean") throw new Error(result.error || "本机未返回快捷键设置，请确认已安装新版 LAN Remote");
+          state.savedShortcutPreference = saved;
+          if (saved !== enabled) throw new Error(result.error || "服务端返回的开关状态与请求不一致");
+        } catch (error) {
+          if (revision === state.shortcutSaveRevision) {
+            applyShortcutPreference(state.savedShortcutPreference);
+            const message = `快捷键转换未保存：${error.message}`;
+            setRemoteStatus(message, true);
+            showToast(message);
+          }
+        } finally {
+          if (revision === state.shortcutSaveRevision) state.shortcutSavePending = false;
+        }
+      });
+      return state.settingsSaveQueue;
+    }
+
+    $("settingTranslateShortcuts").addEventListener("change", event => saveShortcutPreference(event.target.checked));
+    $("shortcutButton").addEventListener("click", () => {
+      saveShortcutPreference(state.settings.translate_shortcuts === false);
+      $("remoteStage").focus();
+    });
+
+    const printableShortcutCode = /^(?:Key[A-Z]|Digit[0-9]|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Backquote|Comma|Period|Slash|IntlBackslash)$/;
+
+    function emitKey(down, key, code) {
+      sendInput({type: down ? "key_down" : "key_up", key, code});
+    }
+
+    function applyHeldModifiers(translate) {
+      for (const held of state.shortcutModifiers.values()) {
+        const target = translate ? (held.key === "Meta" ? "Control" : "Meta") : held.key;
+        if (held.sent === target) continue;
+        if (held.sent) emitKey(false, held.sent, held.sent + held.side);
+        held.sent = target;
+        emitKey(true, target, target + held.side);
+      }
+    }
+
+    function releaseShortcutModifiers() {
+      for (const held of state.shortcutModifiers.values()) {
+        if (held.sent) emitKey(false, held.sent, held.sent + held.side);
+      }
+      state.shortcutModifiers.clear();
+    }
+
+    function forwardDesktopKey(event, down) {
+      const {key, code} = event;
+      const id = remoteKeyId(key, code);
+      const localMac = isMac(state.settings.platform);
+      const source = localMac ? "Meta" : "Control";
+      const convert = crossPlatformSession() && state.settings.translate_shortcuts !== false;
+      const held = state.shortcutModifiers;
+      // AppKit may omit character key-ups inside Command chords.
+      if (!down && key === "Meta" && !event.metaKey) {
+        for (const [physical, entry] of state.remotePressedKeys) {
+          if (entry.commandChord) {
+            emitKey(false, entry.key, entry.code);
+            state.remotePressedKeys.delete(physical);
+          }
+        }
+      }
+      if (convert && key === source) {
+        if (down) {
+          if (!held.has(id)) held.set(id, {key, side: code.endsWith("Right") ? "Right" : "Left", sent: "", implicit: false});
+        } else if (held.has(id)) {
+          const modifier = held.get(id);
+          held.delete(id);
+          if (!modifier.sent) emitKey(true, key, code);
+          emitKey(false, modifier.sent || key, (modifier.sent || key) + modifier.side);
+        }
+        return;
+      }
+      if (down) {
+        const sourceFlag = localMac ? event.metaKey : event.ctrlKey;
+        const implicitShift = event.shiftKey && key !== "Shift" &&
+          !state.remotePressedKeys.has("ShiftLeft") && !state.remotePressedKeys.has("ShiftRight");
+        if (implicitShift) {
+          emitKey(true, "Shift", "ShiftLeft");
+          state.remotePressedKeys.set("ShiftLeft", {key: "Shift", code: "ShiftLeft", implicit: true});
+        }
+        if (sourceFlag && !held.size && key !== source && key !== "Shift" &&
+            !state.remotePressedKeys.has(source + "Left") && !state.remotePressedKeys.has(source + "Right")) {
+          // Some mouse drivers emit one modified character with no separate
+          // modifier-down event. Synthesize the pair for that chord only.
+          held.set(source + "Left", {key: source, side: "Left", sent: "", implicit: true});
+        }
+        if (held.size && key !== "Shift") {
+          const translate = convert && printableShortcutCode.test(code) && held.size === 1 &&
+            !event.altKey && !(localMac ? event.ctrlKey : event.metaKey);
+          applyHeldModifiers(translate);
+        }
+        const commandChord = localMac && event.metaKey && !["Meta", "Alt", "Shift", "Control"].includes(key);
+        state.remotePressedKeys.set(id, {key, code, commandChord});
+        emitKey(true, key, code);
+      } else {
+        const pressed = state.remotePressedKeys.get(id);
+        if (!pressed) return;
+        state.remotePressedKeys.delete(id);
+        emitKey(false, pressed.key, pressed.code);
+        if (state.remotePressedKeys.get("ShiftLeft")?.implicit) {
+          emitKey(false, "Shift", "ShiftLeft");
+          state.remotePressedKeys.delete("ShiftLeft");
+        }
+        for (const [physical, entry] of held) {
+          if (entry.implicit) {
+            if (entry.sent) emitKey(false, entry.sent, entry.sent + entry.side);
+            held.delete(physical);
+          }
+        }
+      }
+    }
+
     function remoteKeyId(key, code) {
       return code || key;
     }
 
     function releaseRemoteKeys() {
       if (remoteWindowMode && state.nativeInputActive) {
+        state.shortcutModifiers.clear();
         state.remotePressedKeys.clear();
         state.remotePressedNativeKeys.clear();
         return releaseNativeInput();
       }
       if (!state.session?.connected || state.session.viewOnly) {
+        state.shortcutModifiers.clear();
         state.remotePressedKeys.clear();
         state.remotePressedNativeKeys.clear();
         return Promise.resolve(false);
       }
-      const pressed = Array.from(state.remotePressedKeys.values());
+      const pressed = Array.from(state.remotePressedKeys.values()).reverse();
       state.remotePressedKeys.clear();
       pressed.forEach(({key, code}) => sendInput({type: "key_up", key, code}));
+      releaseShortcutModifiers();
       const nativePressed = Array.from(state.remotePressedNativeKeys.values());
       state.remotePressedNativeKeys.clear();
       nativePressed.forEach(({scanCode, extended}) => sendInput({type: "native_key_up", scan_code: scanCode, extended}));
@@ -4181,6 +4503,7 @@
 
     function releaseAllRemoteInput() {
       if (remoteWindowMode && state.nativeInputActive) {
+        state.shortcutModifiers.clear();
         state.remotePressedKeys.clear();
         state.remotePressedNativeKeys.clear();
         state.remotePressedButtons.clear();
@@ -4199,7 +4522,7 @@
       setNativeKeyboardCapture(next);
       scheduleNativeInputSync();
       requestAnimationFrame(syncNativeOverlayState);
-      if (statusText) setRemoteStatus(next ? "键盘控制已开启，本地按键只发送到远端" : "键盘控制已关闭");
+      if (statusText) setRemoteStatus(next ? "键盘控制已开启" : "键盘控制已关闭");
       if (next) $("remoteStage").focus();
     }
 
@@ -4582,6 +4905,7 @@
         event.stopPropagation();
         return;
       }
+      applyHeldModifiers(false);
       $("remoteStage").focus();
       if (shouldCaptureNativeKeyboard()) setNativeKeyboardCapture(true);
       $("remoteStage").setPointerCapture(event.pointerId);
@@ -4616,52 +4940,55 @@
         return;
       }
       const payload = pointerPayload(event, "mouse_wheel");
+      if (payload) applyHeldModifiers(false);
       if (payload && event.deltaY) sendInput({...payload, delta: event.deltaY});
       if (payload && event.deltaX) sendInput({...payload, type: "mouse_hwheel", delta: event.deltaX});
       event.preventDefault();
       event.stopPropagation();
     }, {passive: false});
 
-    window.addEventListener("keydown", (event) => {
-      if (!state.session?.connected || state.session.viewOnly || !state.keyboardEnabled) return;
-      if ($("fileModal").classList.contains("show") || event.target.closest("input, select, textarea, [contenteditable='true']")) return;
+    window.__lanCocoaKey = (event, down) => {
+      if (document.hasFocus() && !document.hidden && document.activeElement === $("remoteStage") && shouldCaptureNativeKeyboard()) {
+        forwardDesktopKey(event, down);
+      }
+    };
+
+    function captureDesktopKey(event, down) {
+      if (!document.hasFocus() || document.hidden || !shouldCaptureNativeKeyboard() || document.activeElement !== $("remoteStage")) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (state.nativeInputActive) return;
-      state.remotePressedKeys.set(remoteKeyId(event.key, event.code), {key: event.key, code: event.code});
-      sendInput({type: "key_down", key: event.key, code: event.code});
-    }, {capture: true});
-    window.addEventListener("keyup", (event) => {
-      if (!state.session?.connected || state.session.viewOnly) return;
-      const id = remoteKeyId(event.key, event.code);
-      const pressed = state.remotePressedKeys.get(id);
-      if (pressed) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        state.remotePressedKeys.delete(id);
-        if (state.nativeInputActive) return;
-        sendInput({type: "key_up", key: pressed.key, code: pressed.code});
+      if (!state.nativeInputActive) forwardDesktopKey(event, down);
+    }
+
+    window.addEventListener("keydown", event => captureDesktopKey(event, true), {capture: true});
+    window.addEventListener("keyup", event => captureDesktopKey(event, false), {capture: true});
+    document.addEventListener("focusin", (event) => {
+      if (event.target === $("remoteStage")) {
+        if (shouldCaptureNativeKeyboard()) setNativeKeyboardCapture(true);
+        scheduleNativeInputSync();
         return;
       }
-      if (!state.keyboardEnabled || $("fileModal").classList.contains("show") || event.target.closest("input, select, textarea, [contenteditable='true']")) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      if (state.nativeInputActive) return;
-      sendInput({type: "key_up", key: event.key, code: event.code});
-    }, {capture: true});
-    document.addEventListener("focusin", (event) => {
-      if (!isLocalKeyboardTarget(event.target)) return;
-      releaseRemoteKeys();
-      setNativeKeyboardCapture(false);
-      scheduleNativeInputSync();
+      if (state.session?.connected) {
+        releaseRemoteKeys();
+        setNativeKeyboardCapture(false);
+        scheduleNativeInputSync();
+      }
     }, {capture: true});
     document.addEventListener("focusout", () => {
       setTimeout(() => {
-        if (shouldCaptureNativeKeyboard()) setNativeKeyboardCapture(true);
+        if (document.activeElement === $("remoteStage") && shouldCaptureNativeKeyboard()) setNativeKeyboardCapture(true);
         scheduleNativeInputSync();
       }, 0);
     }, {capture: true});
-    window.addEventListener("blur", releaseAllRemoteInput);
+    window.addEventListener("blur", () => {
+      releaseAllRemoteInput();
+      setNativeKeyboardCapture(false);
+      scheduleNativeInputSync();
+    });
+    window.addEventListener("focus", () => {
+      if (document.activeElement === $("remoteStage") && shouldCaptureNativeKeyboard()) setNativeKeyboardCapture(true);
+      scheduleNativeInputSync();
+    });
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) releaseAllRemoteInput();
       syncNativeVideoLayout();
@@ -4685,6 +5012,7 @@
       if (
         !state.remoteLockSentForClose &&
         state.settings.lock_remote_on_disconnect &&
+        !isMac(session?.device.os) &&
         session?.connected &&
         !session.viewOnly
       ) {
@@ -4754,14 +5082,19 @@
         );
         waitForNativeBridge().then((ready) => {
           if (ready) {
+            if (state.session?.connected && ["desktop-mjpeg", "legacy"].includes(state.nativeVideoPhase) && usesWindowsNativeVideo(state.session)) {
+              resetScreenStream();
+              refreshScreen();
+            }
             window.pywebview.api.set_window_title(`${initialSession.device.name} · LAN Remote`).catch(() => {});
             scheduleNativeInputSync();
+            if (shouldCaptureNativeKeyboard()) setNativeKeyboardCapture(true);
           }
         });
         return;
       }
       await refreshDevices();
-      if (state.settings.auto_check_updates) checkForUpdates(true);
+      if (!isMac(state.settings.platform) && state.settings.auto_check_updates) checkForUpdates(true);
       setInterval(() => refreshDevices(false), 2500);
       setInterval(updateAccessCodeExpiry, 1000);
       setInterval(updateControlledDuration, 1000);

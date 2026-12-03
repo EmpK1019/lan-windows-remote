@@ -1,12 +1,10 @@
 Windows LAN Remote
 
-This tool is intended only for controlling Windows computers that you own or
-are explicitly authorized to control. Do not use it to access someone else's
-computer without clear permission.
+Use this software only on computers you own or are explicitly authorized to
+control. Connect devices on a trusted local network. A remote client must
+supply a valid access code or a configured access password.
 
-The application does not install a background service, does not configure
-startup persistence, and does not hide itself. Closing the console window stops
-the remote-control server.
-
-The default server accepts only local or private LAN clients and requires the
-one-time access code shown in the console.
+The Windows installer registers the WindowsLANRemoteSecureDesktop service and
+sets private-network firewall rules for LAN discovery and remote connections.
+The portable edition runs in the current user's desktop session. When the
+close-to-tray option is enabled, use Exit in the tray menu to stop the app.

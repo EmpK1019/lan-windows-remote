@@ -1,0 +1,9 @@
+# SHA256  HTTPS source
+5ef2deeefd3b4aa4745dbdf62e503a1d17dd3239e1ec49e4bd13b3e44784ca1c  https://github.com/EmpK1019/lan-windows-remote/releases/download/v1.3.0/WindowsLANRemote-1.3.0-portable.zip
+9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38  https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-amd64.zip
+8a7e348538e7eb91351696911689f49e3d4f63f8bab517432bbe159b8b1104a2  https://api.nuget.org/v3-flatcontainer/microsoft.netframework.referenceassemblies.net48/1.0.3/microsoft.netframework.referenceassemblies.net48.1.0.3.nupkg
+1cca606cd25738df4ed873d5ad46bbdb3d83b5cbca291f6b4ff13a4df6b0bbe8  https://files.pythonhosted.org/packages/a6/9b/7a58e61d62be561da3a356fe2384d4059a6345fc130e23ef1c36a5b81d24/pillow-12.3.0-cp313-cp313-win_amd64.whl
+6c3fe51bc6a16453d452997053454f309e8e0ed7b42d6b361ce4ac8c32913d74  https://files.pythonhosted.org/packages/10/70/800b3fca480af32df9e8ea9f3d4a0c8feb4b32d7f195d174eabbda4829ad/numpy-2.5.1-cp313-cp313-win_amd64.whl
+c648ed3b243b1eb3b7cb893a873d1b35104ca1c8922061f4b1efafeb255bacb5  https://files.pythonhosted.org/packages/89/dc/818b43a6766800973e1611aeaff55e20cb38e36f3c499db1795838675f44/comtypes-1.5.0-py3-none-any.whl
+d3de4d64e6d85a4c3c5b869dd35eba82d4784e5b6c4b1703e0cb09da14be9575  https://files.pythonhosted.org/packages/32/a0/f4c321b068cc1eb20aa56cd531c5cb449370d77b115075d9828853da8a05/dxcam-0.3.0-cp313-cp313-win_amd64.whl
+7b58f81133040ff7103dee90bb4f949e34456084f86347fb388505f3a0a42895  https://files.pythonhosted.org/packages/ae/12/c95aef82037bd2082e9a35b949352e9d8477afec540fefe48c7502114bca/simplejpeg-1.9.0-cp313-cp313-win_amd64.whl

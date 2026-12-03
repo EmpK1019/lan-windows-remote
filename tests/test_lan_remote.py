@@ -79,6 +79,7 @@ class CoreFunctionTests(unittest.TestCase):
             publish(updated_at_ms=990_000)
             self.assertIsNone(lan_remote.service_session_locked(state_path, now_ms=1_001_000, session_id=7))
 
+    @patch.object(lan_remote, "IS_MACOS", False)
     def test_locked_default_desktop_uses_normal_input_but_native_video_falls_back(self) -> None:
         with (
             patch.object(lan_remote, "current_session_locked", return_value=True),
@@ -87,6 +88,7 @@ class CoreFunctionTests(unittest.TestCase):
             self.assertFalse(lan_remote.secure_desktop_active())
             self.assertTrue(lan_remote.native_video_requires_compatibility())
 
+    @patch.object(lan_remote, "IS_MACOS", False)
     def test_unknown_input_desktop_does_not_force_native_video_to_mjpeg(self) -> None:
         with (
             patch.object(lan_remote, "current_session_locked", return_value=False),
@@ -95,6 +97,7 @@ class CoreFunctionTests(unittest.TestCase):
             self.assertTrue(lan_remote.secure_desktop_active())
             self.assertFalse(lan_remote.native_video_requires_compatibility())
 
+    @patch.object(lan_remote, "IS_MACOS", False)
     def test_confirmed_secure_desktop_requires_native_video_compatibility(self) -> None:
         with (
             patch.object(lan_remote, "current_session_locked", return_value=False),
@@ -112,6 +115,7 @@ class CoreFunctionTests(unittest.TestCase):
         self.assertEqual(lan_remote.session_ui_state(True, "Disconnect"), "locked_transition")
         self.assertEqual(lan_remote.session_ui_state(True, None), "unknown")
 
+    @patch.object(lan_remote, "IS_MACOS", False)
     def test_locked_default_desktop_wake_input_is_not_sent_to_winlogon_helper(self) -> None:
         state = Mock()
         state.settings.values = {"secure_desktop_enabled": True}
@@ -163,11 +167,11 @@ class CoreFunctionTests(unittest.TestCase):
         self.assertIn("queueNativeVideoCommand({enabled: false})", html)
         self.assertIn("scheduleNativeVideoRetry(session, 120)", html)
         with patch.object(lan_remote, "native_video_encoder_path", return_value=Path("encoder.exe")):
-            self.assertEqual(lan_remote.video_capabilities(), ["native_h264_v1", "mjpeg_v1"])
+            self.assertEqual(lan_remote.video_capabilities(), ["native_h264_v1", "mjpeg_v1", "mjpeg_desktop_v1"])
         with patch.object(lan_remote, "native_video_encoder_path", return_value=None):
-            self.assertEqual(lan_remote.video_capabilities(), ["mjpeg_v1"])
+            self.assertEqual(lan_remote.video_capabilities(), ["mjpeg_v1", "mjpeg_desktop_v1"])
 
-    def test_native_video_is_packaged_and_mjpeg_is_secure_only(self) -> None:
+    def test_native_video_is_packaged_and_legacy_mjpeg_defaults_to_secure_only(self) -> None:
         root = Path(__file__).resolve().parents[1]
         server = (root / "lan_remote.py").read_text(encoding="utf-8")
         html = (root / "web" / "index.html").read_text(encoding="utf-8")
@@ -184,6 +188,7 @@ class CoreFunctionTests(unittest.TestCase):
         self.assertIn("build-native-video.ps1", build)
         self.assertIn("WindowsLANRemoteVideo.dll", build)
 
+    @patch.object(lan_remote, "IS_MACOS", False)
     def test_normal_mjpeg_capture_prefers_dxgi_and_keeps_gdi_as_fallback(self) -> None:
         dxgi_frame = (b"dxgi", "image/jpeg", 1920, 1200)
         with patch.object(
@@ -592,6 +597,24 @@ class CoreFunctionTests(unittest.TestCase):
         self.assertFalse(lan_remote.is_trusted_local_origin("http://127.0.0.1:9999", 8765))
         self.assertFalse(lan_remote.is_trusted_local_origin("http://127.0.0.1.evil.test:8765", 8765))
 
+    def test_mac_discovery_uses_current_interface_broadcasts(self) -> None:
+        listing = (
+            "en0: flags=8863<UP,BROADCAST,RUNNING> mtu 1500\n"
+            "    inet 192.168.33.4 netmask 0xffffe000 broadcast 192.168.63.255\n"
+            "en1: flags=8822<BROADCAST> mtu 1500\n"
+            "    inet 192.168.1.10 netmask 0xffffff00 broadcast 192.168.1.255\n"
+            "utun0: flags=8051<UP,POINTOPOINT,RUNNING> mtu 1500\n"
+        )
+        with (
+            patch.object(lan_remote, "_mac_interfaces_checked", -1e6),
+            patch.object(lan_remote, "_mac_interfaces", ()),
+            patch.object(lan_remote.subprocess, "check_output", return_value=listing) as read,
+            patch.object(lan_remote, "IS_MACOS", True),
+        ):
+            self.assertEqual(lan_remote.mac_broadcast_interfaces(), (("192.168.33.4", "192.168.63.255"),))
+            self.assertEqual(lan_remote.get_lan_ips(), ["192.168.33.4"])
+            read.assert_called_once()
+
     def test_github_download_url_allowlist(self) -> None:
         accepted = [
             "https://github.com/EmpK1019/lan-windows-remote/releases/download/v1/setup.exe",
@@ -682,6 +705,7 @@ class CoreFunctionTests(unittest.TestCase):
         finally:
             lan_remote.ELEVATED_INPUT_HELPER_RETRY_AFTER = previous_retry
 
+    @unittest.skipUnless(lan_remote.IS_WINDOWS, "requires Win32")
     def test_mouse_and_keyboard_buttons_use_checked_send_input(self) -> None:
         user32 = Mock()
         user32.SetCursorPos.return_value = True
@@ -699,6 +723,7 @@ class CoreFunctionTests(unittest.TestCase):
         user32.mouse_event.assert_not_called()
         user32.keybd_event.assert_not_called()
 
+    @unittest.skipUnless(lan_remote.IS_WINDOWS, "requires Win32")
     def test_extended_mouse_buttons_and_horizontal_wheel_use_native_reports(self) -> None:
         user32 = Mock()
         user32.SetCursorPos.return_value = True
@@ -732,6 +757,7 @@ class CoreFunctionTests(unittest.TestCase):
         )
         self.assertTrue(all(report.dwExtraInfo == 0 for report in reports))
 
+    @unittest.skipUnless(lan_remote.IS_WINDOWS, "requires Win32")
     def test_cursor_is_composited_into_desktop_capture(self) -> None:
         user32 = Mock()
         gdi32 = Mock()
@@ -763,6 +789,7 @@ class CoreFunctionTests(unittest.TestCase):
         user32.DrawIconEx.assert_called_once_with(7, 216, 184, 99, 0, 0, 0, None, 3)
         self.assertEqual([call(101), call(102)], gdi32.DeleteObject.call_args_list)
 
+    @unittest.skipUnless(lan_remote.IS_WINDOWS, "requires Win32")
     def test_desktop_cursor_payload_is_relative_to_selected_monitor(self) -> None:
         user32 = Mock()
 
@@ -1089,6 +1116,7 @@ class SettingsAndAuthenticationTests(unittest.TestCase):
             self.assertTrue(reloaded.permanent_password_is_set())
             self.assertTrue(reloaded.verify_permanent_password("persistent password value"))
 
+    @unittest.skipUnless(lan_remote.IS_WINDOWS, "requires Win32")
     def test_dpapi_credential_vault_round_trip_and_removal(self) -> None:
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"APPDATA": directory}):
             vault = lan_remote.CredentialVault()
@@ -1128,9 +1156,9 @@ class SettingsAndAuthenticationTests(unittest.TestCase):
             self.assertIs(settings.values["view_only"], False)
             self.assertEqual(settings.values["frame_delay_ms"], 80)
             self.assertEqual(settings.values["control_fps_limit"], 60)
-            self.assertIs(settings.values["auto_check_updates"], True)
-            self.assertIs(settings.values["auto_install_updates"], True)
-            self.assertIs(settings.values["close_to_tray"], True)
+            self.assertIs(settings.values["auto_check_updates"], lan_remote.IS_WINDOWS)
+            self.assertIs(settings.values["auto_install_updates"], lan_remote.IS_WINDOWS)
+            self.assertIs(settings.values["close_to_tray"], lan_remote.IS_WINDOWS)
             self.assertFalse(settings.permanent_password_is_set())
 
     def test_device_id_survives_device_rename_and_restart(self) -> None:
@@ -1429,6 +1457,7 @@ class HttpIntegrationTests(unittest.TestCase):
         self.assertEqual(status, 423)
         self.assertIn(b"MJPEG", data)
 
+    @patch.object(lan_remote, "IS_MACOS", False)
     def test_session_status_reports_wts_lock_even_when_input_desktop_is_default(self) -> None:
         with (
             patch.object(lan_remote, "current_session_locked", return_value=True),
@@ -1447,6 +1476,7 @@ class HttpIntegrationTests(unittest.TestCase):
         self.assertEqual(payload["session_ui_state"], "lock_screen")
         self.assertFalse(payload["credential_ui_ready"])
 
+    @patch.object(lan_remote, "IS_MACOS", False)
     def test_session_status_does_not_treat_unknown_desktop_as_confirmed_secure(self) -> None:
         with (
             patch.object(lan_remote, "current_session_locked", return_value=False),
@@ -1464,6 +1494,7 @@ class HttpIntegrationTests(unittest.TestCase):
         self.assertFalse(payload["secure_desktop_active"])
         self.assertEqual(payload["input_desktop"], "unknown")
 
+    @patch.object(lan_remote, "IS_MACOS", False)
     def test_authentication_session_input_and_monitor_endpoints(self) -> None:
         status, _, _ = self.request("GET", "/monitors")
         self.assertEqual(status, 401)
@@ -1583,6 +1614,7 @@ class HttpIntegrationTests(unittest.TestCase):
         with (
             patch.object(lan_remote, "current_session_locked", return_value=False),
             patch.object(lan_remote, "secure_desktop_active", return_value=False),
+            patch.object(lan_remote, "IS_MACOS", False),
             patch.object(lan_remote, "lock_remote_workstation") as lock_workstation,
         ):
             status, _, data = self.request(
@@ -1622,6 +1654,7 @@ class HttpIntegrationTests(unittest.TestCase):
         end_remote.assert_called_once()
         self.assertFalse(self.state.touch_outgoing_session(session_id))
 
+    @patch.object(lan_remote, "IS_MACOS", False)
     def test_native_input_stream_is_authenticated_and_ordered(self) -> None:
         received: list[dict[str, object]] = []
         connection = socket.create_connection(("127.0.0.1", self.state.port), timeout=3)
@@ -1670,6 +1703,7 @@ class HttpIntegrationTests(unittest.TestCase):
         finally:
             rejected.close()
 
+    @patch.object(lan_remote.RemoteHandler, "check_mac_capture", lambda self: True)
     def test_invalid_input_monitor_and_view_only_are_rejected(self) -> None:
         headers = {"X-Remote-Token": "TEST-TEMP-CODE", "Content-Type": "application/json"}
         status, _, _ = self.request(
@@ -1708,12 +1742,14 @@ class HttpIntegrationTests(unittest.TestCase):
         status, _, _ = self.request("POST", "/lock", body=b"{}", headers=headers)
         self.assertEqual(status, 403)
 
+    @patch.object(lan_remote.RemoteHandler, "check_mac_capture", lambda self: True)
     def test_low_latency_screen_stream_is_multipart_and_authenticated(self) -> None:
         capture = Mock(return_value=(b"jpeg-frame", "image/jpeg", 1920, 1080))
         connection = socket.create_connection(("127.0.0.1", self.state.port), timeout=3)
         connection.settimeout(3)
         try:
             with (
+                patch.object(lan_remote, "screen_rect", return_value=(0, 0, 1920, 1080)),
                 patch.object(lan_remote, "secure_desktop_active", return_value=False),
                 patch.object(lan_remote, "native_video_requires_compatibility", return_value=True),
                 patch.object(lan_remote, "capture_low_latency_screen", capture),
@@ -1759,7 +1795,9 @@ class HttpIntegrationTests(unittest.TestCase):
         self.assertEqual(status, 409)
         self.assertIn("锁屏", data.decode("utf-8"))
 
+    @patch.object(lan_remote.RemoteHandler, "check_mac_capture", lambda self: True)
     def test_screen_stream_ends_as_soon_as_secure_desktop_returns_to_normal(self) -> None:
+        self.state.settings.values["secure_desktop_enabled"] = True
         secure_capture = Mock(return_value=(b"secure-frame", "image/jpeg"))
         connection = socket.create_connection(("127.0.0.1", self.state.port), timeout=3)
         connection.settimeout(3)
@@ -1899,6 +1937,22 @@ class HttpIntegrationTests(unittest.TestCase):
         self.assertEqual(data, upload)
         self.assertEqual(int(headers["content-length"]), len(upload))
 
+    def test_shortcut_preference_defaults_on_and_survives_restart(self) -> None:
+        headers = {"Origin": f"http://127.0.0.1:{self.state.port}", "Content-Type": "application/json"}
+        self.assertTrue(self.settings.values["translate_shortcuts"])
+        with patch.object(lan_remote, "set_startup_enabled") as startup:
+            status, _, data = self.request("POST", "/api/settings", b'{"translate_shortcuts":false}', headers)
+            self.assertEqual(status, 200)
+            self.assertFalse(json.loads(data)["settings"]["translate_shortcuts"])
+            self.assertEqual(json.loads(data)["settings"]["device_name"], "Test device")
+            self.assertFalse(lan_remote.SettingsStore().values["translate_shortcuts"])
+            status, _, _ = self.request("POST", "/api/settings", b'{"translate_shortcuts":"yes"}', headers)
+            self.assertEqual(status, 400)
+            status, _, data = self.request("POST", "/api/settings", b'{"translate_shortcuts":true}', headers)
+            self.assertEqual(status, 200)
+            self.assertTrue(json.loads(data)["settings"]["translate_shortcuts"])
+            startup.assert_not_called()
+
     def test_settings_endpoint_is_same_origin_and_validated(self) -> None:
         same_origin = f"http://127.0.0.1:{self.state.port}"
         payload = json.dumps(
@@ -1929,7 +1983,7 @@ class HttpIntegrationTests(unittest.TestCase):
         self.assertIs(self.settings.values["lock_remote_on_disconnect"], True)
         self.assertEqual(self.settings.values["control_fps_limit"], 120)
         self.assertEqual(self.settings.values["control_quality"], "balanced")
-        set_startup.assert_called_once_with(False)
+        set_startup.assert_not_called()
 
         invalid_fps = json.dumps({"device_name": "Rejected", "control_fps_limit": 144}).encode("utf-8")
         status, _, _ = self.request(
@@ -1961,6 +2015,7 @@ class HttpIntegrationTests(unittest.TestCase):
         self.assertEqual(status, 403)
         self.assertEqual(self.state.device_name, "Renamed")
 
+    @unittest.skipUnless(lan_remote.IS_WINDOWS, "requires Win32")
     def test_native_credential_bridge_is_local_encrypted_and_complete(self) -> None:
         same_origin = f"http://127.0.0.1:{self.state.port}"
         headers = {"Origin": same_origin, "Content-Type": "application/json"}
@@ -1991,6 +2046,7 @@ class HttpIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(status, 403)
 
+    @patch.object(lan_remote, "IS_WINDOWS", True)
     def test_update_install_is_single_flight(self) -> None:
         same_origin = f"http://127.0.0.1:{self.state.port}"
         headers = {"Origin": same_origin, "Content-Type": "application/json"}
@@ -2012,6 +2068,7 @@ class HttpIntegrationTests(unittest.TestCase):
         self.assertEqual(retry, 200)
         self.assertEqual(launch.call_count, 2)
 
+    @patch.object(lan_remote, "IS_WINDOWS", True)
     def test_failed_update_can_be_retried(self) -> None:
         same_origin = f"http://127.0.0.1:{self.state.port}"
         headers = {"Origin": same_origin, "Content-Type": "application/json"}
